@@ -27,6 +27,7 @@ class NetworkConfig:
     features1_num: int
     features2_num: int
     channels: int = 128
+    adapter_channels: int = 128
     block_schedule: tuple[str, ...] = ("O", "O", "O", "O")
     layers_per_osa_block: int = 4
 
