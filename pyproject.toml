@@ -6,7 +6,10 @@ readme = "README.md"
 # 初期 scaffold では Python 3.11 だけを対象にする。上限を広げるのは、
 # Ruff、ty、pytest、将来の PyTorch 対応を新しい minor で確認してからにする。
 requires-python = ">=3.11,<3.12"
-dependencies = []
+dependencies = [
+    "numpy>=2.4.6",
+    "torch>=2.12.1",
+]
 
 [dependency-groups]
 dev = [
