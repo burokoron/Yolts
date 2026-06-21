@@ -1,5 +1,5 @@
 use crate::view::{current_view, plane_square_index};
-use crate::{Hand, PieceKind, Position, Square, BOARD_SQUARES};
+use crate::{DeclarationRule, Hand, PieceKind, Position, Square, BOARD_SQUARES};
 
 /// 手番側14 planeと相手側14 planeを合わせた盤上駒特徴数。
 pub const PIECE_FEATURE_PLANES: usize = PieceKind::NUM * 2;
@@ -262,5 +262,110 @@ pub fn encode_check_features(position: &Position) -> CheckFeatures {
     if position.in_check() {
         features[0].fill(true);
     }
+    features
+}
+
+/// 宣言条件の敵陣枚数しきい値（CSA 27点法の10枚条件）。
+pub const NYUGYOKU_PIECES_THRESHOLD: usize = 10;
+
+/// 宣言条件10枚までの不足枚数を表す bin 数（dlshogi の `MAX_NYUGYOKU_OPP_FIELD`）。
+pub const NYUGYOKU_PIECES_SHORT_BINS: usize = NYUGYOKU_PIECES_THRESHOLD;
+
+/// 宣言点までの不足点数を表す bin 数（dlshogi の `MAX_NYUGYOKU_SCORE`）。
+pub const NYUGYOKU_POINTS_SHORT_BINS: usize = 20;
+
+/// 各サイド（手番側または相手側）ごとの入玉関連特徴数。
+pub const NYUGYOKU_FEATURE_PLANES_PER_SIDE: usize =
+    1 + NYUGYOKU_PIECES_SHORT_BINS + NYUGYOKU_POINTS_SHORT_BINS;
+
+/// 手番側と相手側を合わせた入玉関連特徴数。
+pub const NYUGYOKU_FEATURE_PLANES: usize = NYUGYOKU_FEATURE_PLANES_PER_SIDE * 2;
+
+/// plane-major形式の入玉関連特徴。
+pub type NyugyokuFeatures = [[bool; BOARD_SQUARES]; NYUGYOKU_FEATURE_PLANES];
+
+/// 現在手番視点の所有者から入玉関連特徴のplane offsetを返す。
+#[must_use]
+pub const fn nyugyoku_feature_side_offset(side: PieceFeatureSide) -> usize {
+    match side {
+        PieceFeatureSide::Own => 0,
+        PieceFeatureSide::Opponent => NYUGYOKU_FEATURE_PLANES_PER_SIDE,
+    }
+}
+
+/// 現在手番視点の所有者から敵陣内の玉 plane indexを返す。
+#[must_use]
+pub const fn nyugyoku_king_plane(side: PieceFeatureSide) -> usize {
+    nyugyoku_feature_side_offset(side)
+}
+
+/// 現在手番視点の所有者と不足枚数（`0..NYUGYOKU_PIECES_SHORT_BINS`）から
+/// 不足枚数 bin の plane indexを返す。
+#[must_use]
+pub const fn nyugyoku_pieces_short_plane(side: PieceFeatureSide, shortage: usize) -> Option<usize> {
+    if shortage >= NYUGYOKU_PIECES_SHORT_BINS {
+        return None;
+    }
+    Some(nyugyoku_feature_side_offset(side) + 1 + shortage)
+}
+
+/// 現在手番視点の所有者と不足点数（`0..NYUGYOKU_POINTS_SHORT_BINS`）から
+/// 不足点数 bin の plane indexを返す。
+#[must_use]
+pub const fn nyugyoku_points_short_plane(side: PieceFeatureSide, shortage: usize) -> Option<usize> {
+    if shortage >= NYUGYOKU_POINTS_SHORT_BINS {
+        return None;
+    }
+    Some(nyugyoku_feature_side_offset(side) + 1 + NYUGYOKU_PIECES_SHORT_BINS + shortage)
+}
+
+fn encode_one_side_nyugyoku(planes: &mut [[bool; BOARD_SQUARES]], stats: &yasai::NyugyokuStats) {
+    if stats.king_in_enemy_camp {
+        planes[0].fill(true);
+    }
+
+    let pieces_short =
+        NYUGYOKU_PIECES_THRESHOLD.saturating_sub(usize::from(stats.pieces_in_enemy_camp));
+    if pieces_short < NYUGYOKU_PIECES_SHORT_BINS {
+        planes[1 + pieces_short].fill(true);
+    }
+
+    let points_short = usize::from(stats.points_short);
+    if points_short < NYUGYOKU_POINTS_SHORT_BINS {
+        planes[1 + NYUGYOKU_PIECES_SHORT_BINS + points_short].fill(true);
+    }
+}
+
+/// 局面を現在手番視点の入玉関連特徴へ符号化する。
+///
+/// plane順は次のとおり固定する。
+/// 1. 手番側の敵陣内の玉 1 plane
+/// 2. 手番側の不足枚数 bin 10 plane
+/// 3. 手番側の不足点数 bin 20 plane
+/// 4. 相手側も同順で 31 plane
+///
+/// 不足値は dlshogi 互換の単一 bin とし、上限以上なら該当領域を全 `false`、
+/// 条件達成時は不足 0 の bin を全マス `true` にする。
+/// 宣言ルールは `DeclarationRule::Point27`（CSA 27点法）に固定する。
+///
+/// `FEATURE_VERSION` は aggregate `FeatureEncoder` 統合時に bump する。
+#[must_use]
+pub fn encode_nyugyoku_features(position: &Position) -> NyugyokuFeatures {
+    let position: &yasai::Position = position.as_ref();
+    let side_to_move = position.side_to_move();
+    let mut features = [[false; BOARD_SQUARES]; NYUGYOKU_FEATURE_PLANES];
+
+    let own_stats = position.nyugyoku_stats(DeclarationRule::Point27, side_to_move);
+    encode_one_side_nyugyoku(
+        &mut features[0..NYUGYOKU_FEATURE_PLANES_PER_SIDE],
+        &own_stats,
+    );
+
+    let opponent_stats = position.nyugyoku_stats(DeclarationRule::Point27, side_to_move.flip());
+    encode_one_side_nyugyoku(
+        &mut features[NYUGYOKU_FEATURE_PLANES_PER_SIDE..],
+        &opponent_stats,
+    );
+
     features
 }

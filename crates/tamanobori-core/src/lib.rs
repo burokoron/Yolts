@@ -8,10 +8,14 @@ mod tests;
 
 pub use feature::{
     attack_count_feature_plane, attack_feature_plane, encode_attack_features,
-    encode_check_features, encode_hand_features, encode_piece_placement_features,
-    hand_feature_plane, piece_feature_plane, AttackFeatures, CheckFeatures, HandFeatures,
+    encode_check_features, encode_hand_features, encode_nyugyoku_features,
+    encode_piece_placement_features, hand_feature_plane, nyugyoku_feature_side_offset,
+    nyugyoku_king_plane, nyugyoku_pieces_short_plane, nyugyoku_points_short_plane,
+    piece_feature_plane, AttackFeatures, CheckFeatures, HandFeatures, NyugyokuFeatures,
     PieceFeatureSide, PiecePlacementFeatures, ATTACK_FEATURE_PLANES, CHECK_FEATURE_PLANES,
-    HAND_FEATURE_PLANES, HAND_FEATURE_PLANES_PER_SIDE, PIECE_FEATURE_PLANES,
+    HAND_FEATURE_PLANES, HAND_FEATURE_PLANES_PER_SIDE, NYUGYOKU_FEATURE_PLANES,
+    NYUGYOKU_FEATURE_PLANES_PER_SIDE, NYUGYOKU_PIECES_SHORT_BINS, NYUGYOKU_PIECES_THRESHOLD,
+    NYUGYOKU_POINTS_SHORT_BINS, PIECE_FEATURE_PLANES,
 };
 pub use move_label::{
     decode_move_label, encode_legal_moves, encode_move_label, make_legal_move_mask,

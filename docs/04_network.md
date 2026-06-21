@@ -223,42 +223,46 @@ in_check_plane
 
 ただし、入玉宣言勝ちや相手入玉リスクはこのプロジェクトの主目的であり、ルール上の閾値が強く効くため、入力特徴量としては初期実装から入れる。
 
-標準は dlshogi の `NYUGYOKU_FEATURES` に近い設計とする。
+標準は dlshogi の `NYUGYOKU_FEATURES` と同型の bin 表現とする。宣言ルールはプロジェクト標準の CSA 27点法（`DeclarationRule::Point27`）に固定する。
+
+各 side につき 31 plane、合計 62 plane とする。前半 31 plane を手番側、後半 31 plane を相手側とする。
 
 ```text
-nyugyoku_flag
-nyugyoku_opp_field_count_features
-nyugyoku_score_features
+king_in_enemy_camp_plane
+pieces_short_bins[10]
+points_short_bins[20]
 ```
 
-現在手番視点に正規化して、少なくとも以下を持つ。
+plane 順は次のとおり固定する。
 
 ```text
 own_king_in_enemy_camp_plane
-opp_king_in_own_camp_plane
-own_pieces_in_enemy_camp_count_planes
-opp_pieces_in_own_camp_count_planes
-own_nyugyoku_score_remaining_planes
-opp_nyugyoku_score_remaining_planes
+own_pieces_short_bin_0 .. own_pieces_short_bin_9
+own_points_short_bin_0 .. own_points_short_bin_19
+opp_king_in_enemy_camp_plane
+opp_pieces_short_bin_0 .. opp_pieces_short_bin_9
+opp_points_short_bin_0 .. opp_points_short_bin_19
 ```
 
-`nyugyoku_score_remaining_planes` は、宣言勝ちに必要な点数までの残りを段階表現する。
+不足値は dlshogi 互換の単一 bin とする。
 
 ```text
-remaining_score <= 0
-remaining_score <= 1
-...
-remaining_score <= MAX_NYUGYOKU_SCORE
+不足枚数 = max(0, 10 - pieces_in_enemy_camp)
+不足点数 = point_threshold.saturating_sub(declaration_points)
 ```
 
-初期値は以下を候補とする。
+`不足点数` は yasai の `NyugyokuStats.points_short` と同義であり、宣言点を超えた場合は 0 に飽和する。
+玉が敵陣外にいても、敵陣内の駒枚数・宣言点不足はそれぞれ独立に bin へ反映する（dlshogi 互換）。
+
+上限以上の不足値は該当領域を全 `false` とし、条件達成時（不足 0）は不足 0 の bin を全マス `true` にする。
 
 ```text
-MAX_NYUGYOKU_OPP_FIELD = 10
-MAX_NYUGYOKU_SCORE = 20
+NYUGYOKU_PIECES_THRESHOLD = 10
+NYUGYOKU_PIECES_SHORT_BINS = 10
+NYUGYOKU_POINTS_SHORT_BINS = 20
 ```
 
-これは dlshogi の実装に近い上限であり、feature 数を過剰に増やさずに入玉判定の閾値情報を与えられる。
+点数・敵陣枚数の計算は `yasai::Position::nyugyoku_stats(DeclarationRule::Point27, side)` を正本とし、feature encoder 側でルールを再実装しない。先手 28点・後手 27点の差もこの API 経由で反映する。
 
 ### 2.7 反復・手数関連特徴は標準入力にしない
 
@@ -1318,19 +1322,16 @@ hit rate が十分に高いか
 
 ### 15.1 入玉関連 feature の細部
 
-標準では dlshogi の `NYUGYOKU_FEATURES` に近い設計を採用する。
-
-ただし、以下の細部は実装時に確定する。
+確定仕様は次のとおりである。
 
 ```text
-点数を「現在点数」で表すか「残り点数」で表すか
-段階 plane の向き
-MAX_NYUGYOKU_OPP_FIELD
-MAX_NYUGYOKU_SCORE
-先手28点 / 後手27点などルール差の扱い
+bin 表現は dlshogi 互換の単一 bin
+宣言ルールは CSA 27点法（DeclarationRule::Point27）に固定
+不足枚数 bin 数は 10、不足点数 bin 数は 20
+先手 28点 / 後手 27点の差は nyugyoku_stats 経由で反映
 ```
 
-重要なのは、feature encoder の unit test で宣言勝ち条件との整合性を保証することである。
+`feature_v0` では aggregate encoder 導入前のため、入玉関連特徴の追加だけでは `FEATURE_VERSION` を bump しない。
 
 ### 15.2 move label 表現
 
