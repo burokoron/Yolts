@@ -10,6 +10,7 @@ class NetworkConfig:
     features1_num: int
     features2_num: int
     channels: int = 128
+    layers_per_osa_block: int = 4
 
     @classmethod
     def default(cls) -> NetworkConfig:
