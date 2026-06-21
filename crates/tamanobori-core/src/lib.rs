@@ -8,11 +8,14 @@ mod tests;
 
 pub use feature::{
     attack_count_feature_plane, attack_feature_plane, encode_attack_features,
-    encode_check_features, encode_hand_features, encode_nyugyoku_features,
-    encode_piece_placement_features, hand_feature_plane, nyugyoku_feature_side_offset,
-    nyugyoku_king_plane, nyugyoku_pieces_short_plane, nyugyoku_points_short_plane,
-    piece_feature_plane, AttackFeatures, CheckFeatures, HandFeatures, NyugyokuFeatures,
+    encode_check_features, encode_hand_features, encode_input_features, encode_nyugyoku_features,
+    encode_piece_placement_features, features1_attack_count_plane, features1_attack_piece_plane,
+    features1_piece_plane, hand_feature_plane, nyugyoku_feature_side_offset, nyugyoku_king_plane,
+    nyugyoku_pieces_short_plane, nyugyoku_points_short_plane, piece_feature_plane, AttackFeatures,
+    CheckFeatures, Features1, Features2, HandFeatures, InputFeatures, NyugyokuFeatures,
     PieceFeatureSide, PiecePlacementFeatures, ATTACK_FEATURE_PLANES, CHECK_FEATURE_PLANES,
+    FEATURES1_NUM, FEATURES1_OPPONENT_OFFSET, FEATURES1_OWN_OFFSET, FEATURES1_PLANES_PER_SIDE,
+    FEATURES2_CHECK_OFFSET, FEATURES2_HAND_OFFSET, FEATURES2_NUM, FEATURES2_NYUGYOKU_OFFSET,
     HAND_FEATURE_PLANES, HAND_FEATURE_PLANES_PER_SIDE, NYUGYOKU_FEATURE_PLANES,
     NYUGYOKU_FEATURE_PLANES_PER_SIDE, NYUGYOKU_PIECES_SHORT_BINS, NYUGYOKU_PIECES_THRESHOLD,
     NYUGYOKU_POINTS_SHORT_BINS, PIECE_FEATURE_PLANES,
@@ -34,7 +37,7 @@ pub const ENGINE_FAMILY_ID: &str = "bakuretsu";
 pub const USI_ID_NAME: &str = "BakuretsuTamanoboriTaro";
 
 pub const RULE_VERSION: &str = "rule_v0";
-pub const FEATURE_VERSION: &str = "feature_v0";
+pub const FEATURE_VERSION: &str = "feature_v1_dlshogi2_current_side_62_119";
 pub const MOVE_LABEL_VERSION: &str = "move_label_v1_dlshogi27_current_side_plane_major";
 pub const NETWORK_OUTPUT_VERSION: &str = "network_output_v0";
 pub const TARGET_VERSION: &str = "target_v0";

@@ -10,7 +10,9 @@ ENGINE_FAMILY_ID = "bakuretsu"
 USI_ID_NAME = "BakuretsuTamanoboriTaro"
 
 RULE_VERSION = "rule_v0"
-FEATURE_VERSION = "feature_v0"
+FEATURE_VERSION = "feature_v1_dlshogi2_current_side_62_119"
+FEATURES1_NUM = 62
+FEATURES2_NUM = 119
 MOVE_LABEL_VERSION = "move_label_v1_dlshogi27_current_side_plane_major"
 NETWORK_OUTPUT_VERSION = "network_output_v0"
 TARGET_VERSION = "target_v0"

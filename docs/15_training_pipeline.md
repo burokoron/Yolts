@@ -880,7 +880,8 @@ trainer に渡す batch は以下の構造体相当とする。
 ```python
 @dataclass
 class TrainingBatch:
-    features: torch.Tensor                  # [B, C, 9, 9]
+    features1: torch.Tensor                 # [B, FEATURES1_NUM, 9, 9]
+    features2: torch.Tensor                 # [B, FEATURES2_NUM, 9, 9]
     legal_move_mask: torch.Tensor           # [B, MOVE_LABEL_SIZE]
 
     policy_normal_target: SparseBatchDistribution | None

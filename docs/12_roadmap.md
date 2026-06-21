@@ -420,7 +420,7 @@ checkpoint save / load
 ### 6.3 重要な不変条件
 
 ```text
-入力は [B, C, 9, 9]
+入力は features1 [B, 62, 9, 9] と features2 [B, 119, 9, 9]
 盤面は現在手番視点へ正規化する
 network module 内では合法手 mask を行わない
 network module 内では policy softmax を行わない
@@ -437,7 +437,7 @@ batch size を変えて forward shape が一致する
 CPU / GPU で shape test が通る
 mixed precision で NaN が出ない
 checkpoint load 後に同一入力の出力が一致する
-feature encoder と network の INPUT_CHANNELS が一致する
+feature encoder と network の FEATURES1_NUM / FEATURES2_NUM が一致する
 合法手 mask を外部適用できる
 ```
 

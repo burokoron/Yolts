@@ -7,6 +7,8 @@ from tamanobori.versions import (
     BOARD_SQUARES,
     ENGINE_FAMILY_ID,
     ENGINE_ID,
+    FEATURES1_NUM,
+    FEATURES2_NUM,
     FORMAL_NAME_JA,
     MOVE_LABEL_PLANES,
     OUTCOME_CAUSE_ORDER,
@@ -68,6 +70,8 @@ def test_version_set_defaults_match_shared_contract() -> None:
     assert_contract_value(contract, "USI_ID_NAME", USI_ID_NAME)
     assert_contract_value(contract, "RULE_VERSION", versions.rule)
     assert_contract_value(contract, "FEATURE_VERSION", versions.feature)
+    assert_contract_value(contract, "FEATURES1_NUM", FEATURES1_NUM)
+    assert_contract_value(contract, "FEATURES2_NUM", FEATURES2_NUM)
     assert_contract_value(contract, "MOVE_LABEL_VERSION", versions.move_label)
     assert_contract_value(contract, "NETWORK_OUTPUT_VERSION", versions.network_output)
     assert_contract_value(contract, "TARGET_VERSION", versions.target)

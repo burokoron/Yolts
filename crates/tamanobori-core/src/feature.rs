@@ -204,7 +204,6 @@ pub const fn attack_count_feature_plane(side: PieceFeatureSide, threshold: usize
 /// 各planeのマス順は指し手ラベルと同じ現在手番視点のrank-major形式である。
 /// 利きはYasaiの幾何学的利きをそのまま採用し、長距離駒は最初の占有マスを含む。
 ///
-/// `FEATURE_VERSION` は aggregate `FeatureEncoder` 統合時に bump する。
 #[must_use]
 pub fn encode_attack_features(position: &Position) -> AttackFeatures {
     let position: &yasai::Position = position.as_ref();
@@ -254,7 +253,6 @@ pub type CheckFeatures = [[bool; BOARD_SQUARES]; CHECK_FEATURE_PLANES];
 /// 現在手番側が王手中なら唯一のplaneの81マスすべてを `true` にし、
 /// 非王手ならすべて `false` にする。判定はYasaiの `in_check()` をそのまま使う。
 ///
-/// `FEATURE_VERSION` は aggregate `FeatureEncoder` 統合時に bump する。
 #[must_use]
 pub fn encode_check_features(position: &Position) -> CheckFeatures {
     let position: &yasai::Position = position.as_ref();
@@ -348,7 +346,6 @@ fn encode_one_side_nyugyoku(planes: &mut [[bool; BOARD_SQUARES]], stats: &yasai:
 /// 条件達成時は不足 0 の bin を全マス `true` にする。
 /// 宣言ルールは `DeclarationRule::Point27`（CSA 27点法）に固定する。
 ///
-/// `FEATURE_VERSION` は aggregate `FeatureEncoder` 統合時に bump する。
 #[must_use]
 pub fn encode_nyugyoku_features(position: &Position) -> NyugyokuFeatures {
     let position: &yasai::Position = position.as_ref();
@@ -368,4 +365,142 @@ pub fn encode_nyugyoku_features(position: &Position) -> NyugyokuFeatures {
     );
 
     features
+}
+
+/// dlshogi `MAX_FEATURES1_NUM` 相当の side あたり plane 数（駒配置 14 + 駒種別利き 14 + 利き数 3）。
+///
+/// 二入力構造と side-major 配置を dlshogi に合わせる一方、各14面の駒種順は
+/// ルール型の正本である `shogi_core::PieceKind::array_index()` に従う。
+pub const FEATURES1_PLANES_PER_SIDE: usize =
+    PieceKind::NUM + PieceKind::NUM + ATTACK_COUNT_FEATURE_PLANES_PER_SIDE;
+
+/// dlshogi 互換の空間特徴 plane 数（手番側 31 + 相手側 31）。
+pub const FEATURES1_NUM: usize = FEATURES1_PLANES_PER_SIDE * 2;
+
+/// `features1` 内の手番側ブロック開始 offset。
+pub const FEATURES1_OWN_OFFSET: usize = 0;
+
+/// `features1` 内の相手側ブロック開始 offset。
+pub const FEATURES1_OPPONENT_OFFSET: usize = FEATURES1_PLANES_PER_SIDE;
+
+const fn features1_side_offset(side: PieceFeatureSide) -> usize {
+    match side {
+        PieceFeatureSide::Own => FEATURES1_OWN_OFFSET,
+        PieceFeatureSide::Opponent => FEATURES1_OPPONENT_OFFSET,
+    }
+}
+
+/// `features1` 内の駒配置 plane index（dlshogi side-major、駒種は `shogi_core` 順）。
+#[must_use]
+pub const fn features1_piece_plane(side: PieceFeatureSide, kind: PieceKind) -> usize {
+    features1_side_offset(side) + kind.array_index()
+}
+
+/// `features1` 内の駒種別利き plane index（dlshogi side-major、駒種は `shogi_core` 順）。
+#[must_use]
+pub const fn features1_attack_piece_plane(side: PieceFeatureSide, kind: PieceKind) -> usize {
+    features1_side_offset(side) + PieceKind::NUM + kind.array_index()
+}
+
+/// `features1` 内の利き数 plane index（dlshogi side-major 順、しきい値 `1..=3`）。
+#[must_use]
+pub const fn features1_attack_count_plane(
+    side: PieceFeatureSide,
+    threshold: usize,
+) -> Option<usize> {
+    if threshold == 0 || threshold > ATTACK_COUNT_FEATURE_PLANES_PER_SIDE {
+        return None;
+    }
+    Some(features1_side_offset(side) + PieceKind::NUM * 2 + (threshold - 1))
+}
+
+/// dlshogi 互換の broadcast 特徴 plane 数（持ち駒 56 + 王手 1 + 入玉 62）。
+pub const FEATURES2_NUM: usize =
+    HAND_FEATURE_PLANES + CHECK_FEATURE_PLANES + NYUGYOKU_FEATURE_PLANES;
+
+/// `features2` 内の持ち駒特徴の plane offset。
+pub const FEATURES2_HAND_OFFSET: usize = 0;
+
+/// `features2` 内の王手状態特徴の plane offset。
+pub const FEATURES2_CHECK_OFFSET: usize = HAND_FEATURE_PLANES;
+
+/// `features2` 内の入玉関連特徴の plane offset。
+pub const FEATURES2_NYUGYOKU_OFFSET: usize = HAND_FEATURE_PLANES + CHECK_FEATURE_PLANES;
+
+const _: () = assert!(FEATURES1_PLANES_PER_SIDE == 31);
+const _: () = assert!(FEATURES1_NUM == 62);
+const _: () = assert!(FEATURES2_NUM == 119);
+const _: () = assert!(PIECE_FEATURE_PLANES == 28);
+const _: () = assert!(ATTACK_FEATURE_PLANES == 34);
+const _: () =
+    assert!(FEATURES1_OWN_OFFSET + FEATURES1_PLANES_PER_SIDE == FEATURES1_OPPONENT_OFFSET);
+const _: () = assert!(FEATURES1_OPPONENT_OFFSET + FEATURES1_PLANES_PER_SIDE == FEATURES1_NUM);
+const _: () = assert!(HAND_FEATURE_PLANES == 56);
+const _: () = assert!(CHECK_FEATURE_PLANES == 1);
+const _: () = assert!(NYUGYOKU_FEATURE_PLANES == 62);
+
+/// plane-major形式の空間特徴（`features1`）。
+pub type Features1 = [[bool; BOARD_SQUARES]; FEATURES1_NUM];
+
+/// plane-major形式の broadcast 特徴（`features2`）。
+pub type Features2 = [[bool; BOARD_SQUARES]; FEATURES2_NUM];
+
+/// dlshogi 形式の二入力特徴。
+///
+/// `Copy` は意図的に付けない。約 15KB のスタック配列を暗黙コピーさせず、
+/// 将来の bit-pack / tensor 化では `&InputFeatures` 渡しを基本にする。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InputFeatures {
+    pub features1: Features1,
+    pub features2: Features2,
+}
+
+fn copy_features1_side(
+    features1: &mut Features1,
+    side: PieceFeatureSide,
+    piece: &PiecePlacementFeatures,
+    attack: &AttackFeatures,
+) {
+    for kind in PieceKind::all() {
+        features1[features1_piece_plane(side, kind)] = piece[piece_feature_plane(side, kind)];
+        features1[features1_attack_piece_plane(side, kind)] =
+            attack[attack_feature_plane(side, kind)];
+    }
+
+    for threshold in 1..=ATTACK_COUNT_FEATURE_PLANES_PER_SIDE {
+        let dst = features1_attack_count_plane(side, threshold)
+            .expect("features1 attack count threshold is valid");
+        let src =
+            attack_count_feature_plane(side, threshold).expect("attack count threshold is valid");
+        features1[dst] = attack[src];
+    }
+}
+
+/// 局面を dlshogi 形式の二入力特徴へ符号化する。
+///
+/// `features1` は side-major 順（手番側 31 plane → 相手側 31 plane）で、
+/// 各 side 内は駒配置 14、駒種別利き 14、利き数 3 の順である。
+/// 駒配置と駒種別利きの14面は、どちらも `shogi_core::PieceKind::array_index()` 順とする。
+/// `features2` は持ち駒・王手・入玉関連特徴を現在手番視点で格納する。
+#[must_use]
+pub fn encode_input_features(position: &Position) -> InputFeatures {
+    let piece = encode_piece_placement_features(position);
+    let attack = encode_attack_features(position);
+    let hand = encode_hand_features(position);
+    let check = encode_check_features(position);
+    let nyugyoku = encode_nyugyoku_features(position);
+
+    let mut features1 = [[false; BOARD_SQUARES]; FEATURES1_NUM];
+    copy_features1_side(&mut features1, PieceFeatureSide::Own, &piece, &attack);
+    copy_features1_side(&mut features1, PieceFeatureSide::Opponent, &piece, &attack);
+
+    let mut features2 = [[false; BOARD_SQUARES]; FEATURES2_NUM];
+    features2[FEATURES2_HAND_OFFSET..FEATURES2_CHECK_OFFSET].copy_from_slice(&hand);
+    features2[FEATURES2_CHECK_OFFSET..FEATURES2_NYUGYOKU_OFFSET].copy_from_slice(&check);
+    features2[FEATURES2_NYUGYOKU_OFFSET..FEATURES2_NUM].copy_from_slice(&nyugyoku);
+
+    InputFeatures {
+        features1,
+        features2,
+    }
 }

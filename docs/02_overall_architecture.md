@@ -337,11 +337,14 @@ FeatureEncoder は、Position を network input へ変換する。
 feature_version の管理
 ```
 
-network input は以下とする。
+network input は dlshogi 形式の二入力とする。
 
 ```python
-features: Tensor  # [B, INPUT_CHANNELS, 9, 9]
+features1: Tensor  # [B, FEATURES1_NUM, 9, 9]
+features2: Tensor  # [B, FEATURES2_NUM, 9, 9]
 ```
+
+`FEATURES1_NUM=62` は dlshogi 互換の side-major 順（手番側 31 + 相手側 31、各 side 内は駒配置 14 + 駒種別利き 14 + 利き数 3）、`FEATURES2_NUM=119` は持ち駒 56 plane、王手 1 plane、入玉関連 62 plane を格納する。`encode_input_features` が `InputFeatures { features1, features2 }` を返す。
 
 反復回数、手数、最大手数までの残り、直前手種別は、初期実装の標準入力には含めない。
 

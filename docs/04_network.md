@@ -49,8 +49,8 @@ head 接続方式
 基本形は以下である。
 
 ```text
-features
-  -> input stem
+features1, features2
+  -> dual input stem
   -> VoVNetV2-style shared trunk
   -> shared feature map
       -> policy_adapter
@@ -92,28 +92,36 @@ class NetworkOutput:
 
 ### 2.1 入力の基本形
 
-初期実装では、盤面を `[B, C, 9, 9]` の dense plane として入力する。
+初期実装では、dlshogi と同様に二入力の dense plane として入力する。
 
 ```python
-features: Tensor  # [B, INPUT_CHANNELS, 9, 9]
+features1: Tensor  # [B, FEATURES1_NUM, 9, 9]
+features2: Tensor  # [B, FEATURES2_NUM, 9, 9]
 ```
 
-`INPUT_CHANNELS` は固定値として定義する。実装では、feature encoder と network の両方が同じ定数を参照する。
+`FEATURES1_NUM=62`、`FEATURES2_NUM=119` を固定値として定義する。実装では、feature encoder と network の両方が同じ定数を参照する。単一の `INPUT_CHANNELS=181` は導入しない。
 
-入力特徴量は、dlshogi の feature 設計を参考にしつつ、爆裂玉登太郎の現在手番視点仕様に合わせて整理する。
+入力特徴量は、dlshogi の feature 設計に合わせ、爆裂玉登太郎の現在手番視点仕様で整理する。
 
 基本方針は以下である。
 
 ```text
-盤上特徴:
-  駒配置
-  駒の利き
-  利き数
+features1（空間特徴 62 plane、dlshogi side-major 順）:
+  手番側 31 plane: 駒配置 14 + 駒種別利き 14 + 利き数 3
+  相手側 31 plane: 駒配置 14 + 駒種別利き 14 + 利き数 3
 
-盤面全体へ broadcast する特徴:
-  持ち駒
-  王手状態
-  入玉関連特徴
+features2（broadcast 特徴 119 plane）:
+  持ち駒 56 plane
+  王手状態 1 plane
+  入玉関連 62 plane
+```
+
+network 実装時の input stem は dlshogi と同じ役割分担とする。
+
+```text
+features1 -> 3x3 conv stem + 1x1 conv stem
+features2 -> 1x1 conv stem
+stem 出力を加算して trunk へ渡す
 ```
 
 ### 2.2 盤上駒特徴
@@ -350,8 +358,12 @@ GPU batched inference と相性がよい
 初期実装の基本構造は以下とする。
 
 ```text
-Input [B, C, 9, 9]
-  -> Stem Conv 3x3 + BN + SiLU
+features1 [B, FEATURES1_NUM, 9, 9]
+features2 [B, FEATURES2_NUM, 9, 9]
+  -> dual input stem
+      features1: Conv 3x3 + Conv 1x1 + BN + SiLU
+      features2: Conv 1x1 + BN + SiLU
+      stem 出力を加算
   -> VoVNetV2 OSA Block 1
   -> VoVNetV2 OSA Block 2
   -> Inception / Transformer optional block
@@ -978,7 +990,8 @@ grad_norm/moves_left_head
 ```python
 @dataclass
 class NetworkConfig:
-    input_channels: int
+    features1_num: int
+    features2_num: int
     move_label_size: int
     move_label_planes: int
 
@@ -1007,13 +1020,17 @@ class BakuretsuTamanoboriNetwork(nn.Module):
     def __init__(self, config: NetworkConfig):
         ...
 
-    def forward(self, features: torch.Tensor) -> NetworkOutput:
+    def forward(
+        self,
+        features1: torch.Tensor,
+        features2: torch.Tensor,
+    ) -> NetworkOutput:
         ...
 ```
 
 ### 10.3 feature encoder との境界
 
-network は `features: Tensor` の意味を直接解釈しない。
+network は `features1` / `features2` の plane 意味を直接解釈しない。
 
 以下は feature encoder 側の責務である。
 
@@ -1027,7 +1044,7 @@ network は `features: Tensor` の意味を直接解釈しない。
 dtype / device を揃える
 ```
 
-network 側は、`[B, INPUT_CHANNELS, 9, 9]` を受け取って `NetworkOutput` を返すだけにする。
+network 側は、`[B, FEATURES1_NUM, 9, 9]` と `[B, FEATURES2_NUM, 9, 9]` を受け取って `NetworkOutput` を返すだけにする。
 
 ---
 
@@ -1036,7 +1053,7 @@ network 側は、`[B, INPUT_CHANNELS, 9, 9]` を受け取って `NetworkOutput` 
 以下は必ず守る。
 
 ```text
-入力 feature map は [B, C, 9, 9]
+入力 feature map は features1 [B, FEATURES1_NUM, 9, 9] と features2 [B, FEATURES2_NUM, 9, 9]
 trunk は 9x9 spatial size を維持する
 forward は raw logits / raw value だけを返す
 合法手 mask は network 内で行わない
@@ -1061,7 +1078,7 @@ feature_version と model_version を checkpoint に保存する
 最低限、以下を確認する。
 
 ```text
-入力 [B, C, 9, 9] を受け取れる
+features1 [B, FEATURES1_NUM, 9, 9] と features2 [B, FEATURES2_NUM, 9, 9] を受け取れる
 policy_normal_logits が [B, MOVE_LABEL_SIZE]
 policy_style_logits が [B, MOVE_LABEL_SIZE]
 q_normal_result_raw が [B, MOVE_LABEL_SIZE]
@@ -1147,7 +1164,7 @@ move_label_planes
 outcome class order
 ```
 
-`MOVE_LABEL_SIZE`、`MOVE_LABEL_PLANES`、`INPUT_CHANNELS`、outcome class order が異なる checkpoint は原則として読み込まない。
+`MOVE_LABEL_SIZE`、`MOVE_LABEL_PLANES`、`FEATURES1_NUM`、`FEATURES2_NUM`、outcome class order が異なる checkpoint は原則として読み込まない。
 
 ---
 
@@ -1158,7 +1175,8 @@ outcome class order
 ```text
 model/num_parameters
 model/num_trainable_parameters
-model/input_channels
+model/features1_num
+model/features2_num
 model/move_label_size
 model/move_label_planes
 model/channels
@@ -1331,7 +1349,7 @@ bin 表現は dlshogi 互換の単一 bin
 先手 28点 / 後手 27点の差は nyugyoku_stats 経由で反映
 ```
 
-`feature_v0` では aggregate encoder 導入前のため、入玉関連特徴の追加だけでは `FEATURE_VERSION` を bump しない。
+`feature_v1_dlshogi2_current_side_62_119` では、dlshogi 形式の二入力 `InputFeatures` を標準とする。
 
 ### 15.2 move label 表現
 
@@ -1450,13 +1468,10 @@ Transformer を多くしすぎない設計
 
 ```text
 入力:
-  現在手番視点の [B, INPUT_CHANNELS, 9, 9] dense plane
-  駒配置
-  利き
-  利き数
-  持ち駒
-  王手状態
-  dlshogi風の入玉関連特徴
+  現在手番視点の二入力 dense plane
+  features1: [B, 62, 9, 9]（side-major: 手番側 31 + 相手側 31）
+  features2: [B, 119, 9, 9]（持ち駒 + 王手 + 入玉関連）
+  dual input stem（features1: 3x3 + 1x1、features2: 1x1、加算後 trunk）
 
 trunk:
   VoVNetV2-style CNN
