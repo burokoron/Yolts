@@ -497,7 +497,7 @@ shared_feature [B, D, 9, 9]
 
 policy と q はどちらも指し手ラベル単位の出力を持つため、adapter の構造を近くしてよい。
 
-state 系は局面単位の出力なので、global pooling 前提の adapter にする。
+state 系は局面単位の出力なので、policy / q と同様の adapter を使い、head 側で空間配置を保持する conv + flatten 構成とする。
 
 ### 5.2 adapter block
 
@@ -575,24 +575,23 @@ NetworkOutput の仕様を logits/raw に統一できる
 
 `outcome_cause_head` は局面単位の head である。
 
+mean / max pooling は採用しない。dlshogi の value head と同様、空間配置を保持する conv + flatten 構成を標準とする。
+
 ```text
 state_adapter
-  -> global pooling
-  -> MLP
+  -> Conv1x1(out_channels = state_head_channels)
+  -> BatchNorm2d
+  -> SiLU
+  -> flatten [B, 9 * 9 * state_head_channels]
+  -> Linear -> SiLU -> Linear
   -> logits [B, 5]
 ```
 
-global pooling は以下を候補にする。
+`state_head_channels` の初期値は 27 とする。dlshogi value head の channel 数を基準とし、後から config で変更可能にする。
 
-```text
-mean pooling
-mean + max pooling concat
-attention pooling
-```
+`outcome_cause_head` と `moves_left_head` は別インスタンスとし、重みを共有しない。
 
-初期実装では mean + max pooling concat を標準とする。
-
-入玉関連では盤面全体の状態が効くため、mean pooling だけで弱い場合は attention pooling を試す。
+最終出力には softmax をかけない。loss 側で cross entropy を計算する。
 
 ### 5.6 moves_left_head
 
@@ -600,14 +599,17 @@ attention pooling
 
 ```text
 state_adapter
-  -> global pooling
-  -> MLP
+  -> Conv1x1(out_channels = state_head_channels)
+  -> BatchNorm2d
+  -> SiLU
+  -> flatten [B, 9 * 9 * state_head_channels]
+  -> Linear -> SiLU -> Linear
   -> scalar [B, 1]
 ```
 
 出力は `log1p(moves_left)` の回帰値である。
 
-推論時に手数へ戻す処理はネットワーク外で行う。
+最終出力には `expm1` や clamp をかけない。推論時に手数へ戻す処理はネットワーク外で行う。
 
 ### 5.7 channel split 方式
 
@@ -1000,6 +1002,7 @@ class NetworkConfig:
     layers_per_osa_block: int = 4
 
     adapter_hidden_dim: int = 128
+    state_head_channels: int = 27
     state_head_hidden_dim: int = 256
 
     norm_type: str = "batchnorm"

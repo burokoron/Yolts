@@ -30,9 +30,17 @@ class NetworkConfig:
     adapter_channels: int = 128
     block_schedule: tuple[str, ...] = ("O", "O", "O", "O")
     layers_per_osa_block: int = 4
+    state_head_channels: int = 27
+    state_head_hidden_dim: int = 256
 
     def __post_init__(self) -> None:
         _validate_block_schedule(self.block_schedule)
+        if self.state_head_channels <= 0:
+            msg = "state_head_channels must be positive"
+            raise ValueError(msg)
+        if self.state_head_hidden_dim <= 0:
+            msg = "state_head_hidden_dim must be positive"
+            raise ValueError(msg)
 
     @classmethod
     def default(cls) -> NetworkConfig:
