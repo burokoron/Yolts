@@ -2,7 +2,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import torch
+
 from tamanobori.versions import MOVE_LABEL_SIZE, OUTCOME_CAUSE_ORDER
+
+
+@dataclass(frozen=True)
+class NetworkOutput:
+    policy_normal_logits: torch.Tensor
+    policy_style_logits: torch.Tensor
+    q_normal_result_raw: torch.Tensor
+    q_nyugyoku_raw: torch.Tensor
+    outcome_cause_logits: torch.Tensor
+    moves_left_pred: torch.Tensor
 
 
 @dataclass(frozen=True)
