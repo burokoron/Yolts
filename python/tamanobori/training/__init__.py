@@ -9,13 +9,23 @@ from tamanobori.training.loss import (
     TrainingLossConfig,
     compute_training_loss,
 )
+from tamanobori.training.trainer import (
+    TrainingStepConfig,
+    TrainingStepMetrics,
+    TrainingStepResult,
+    train_one_step,
+)
 
 __all__ = [
     "CheckpointMetadata",
     "LoadedNetworkCheckpoint",
     "TrainingLossBreakdown",
     "TrainingLossConfig",
+    "TrainingStepConfig",
+    "TrainingStepMetrics",
+    "TrainingStepResult",
     "compute_training_loss",
     "load_network_checkpoint",
     "save_network_checkpoint",
+    "train_one_step",
 ]

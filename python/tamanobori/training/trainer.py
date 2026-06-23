@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import torch
+import torch.nn as nn
+from torch.optim import Optimizer
+
+from tamanobori.data import TrainingSample
+from tamanobori.training.loss import (
+    TrainingLossBreakdown,
+    TrainingLossConfig,
+    compute_training_loss,
+)
+
+_DEFAULT_TRAINING_LOSS_CONFIG = TrainingLossConfig()
+
+
+@dataclass(frozen=True)
+class TrainingStepConfig:
+    loss_config: TrainingLossConfig | None = None
+    grad_clip_norm: float | None = 5.0
+
+    def validate(self) -> None:
+        if self.grad_clip_norm is None:
+            return
+        if not math.isfinite(self.grad_clip_norm):
+            msg = f"grad_clip_norm must be finite, got {self.grad_clip_norm}"
+            raise ValueError(msg)
+        if self.grad_clip_norm <= 0.0:
+            msg = f"grad_clip_norm must be positive, got {self.grad_clip_norm}"
+            raise ValueError(msg)
+
+
+_DEFAULT_TRAINING_STEP_CONFIG = TrainingStepConfig()
+
+
+@dataclass(frozen=True)
+class TrainingStepMetrics:
+    total: float
+    policy_normal: float | None
+    policy_style: float | None
+    q_normal_result: float | None
+    q_nyugyoku: float | None
+    outcome: float | None
+    moves_left: float | None
+
+
+@dataclass(frozen=True)
+class TrainingStepResult:
+    metrics: TrainingStepMetrics
+    # Logged even when grad_clip_norm is None (clipping skipped, norm still computed).
+    grad_norm: float
+
+
+def train_one_step(
+    network: nn.Module,
+    optimizer: Optimizer,
+    features1: torch.Tensor,
+    features2: torch.Tensor,
+    samples: Sequence[TrainingSample],
+    config: TrainingStepConfig | None = None,
+) -> TrainingStepResult:
+    """Run a single optimizer step on one encoded-feature batch."""
+    if config is None:
+        config = _DEFAULT_TRAINING_STEP_CONFIG
+
+    config.validate()
+
+    loss_config = config.loss_config
+    if loss_config is None:
+        loss_config = _DEFAULT_TRAINING_LOSS_CONFIG
+    loss_config.validate()
+
+    network.train()
+    optimizer.zero_grad(set_to_none=True)
+
+    output = network(features1, features2)
+    loss_breakdown = compute_training_loss(output, samples, loss_config)
+
+    loss_value = float(loss_breakdown.total.detach().item())
+    _require_finite_scalar(loss_value, name="loss.total")
+
+    loss_breakdown.total.backward()
+
+    if config.grad_clip_norm is None:
+        clip_max_norm = float("inf")
+    else:
+        clip_max_norm = config.grad_clip_norm
+    grad_norm = float(
+        torch.nn.utils.clip_grad_norm_(network.parameters(), clip_max_norm)
+    )
+    _require_finite_scalar(grad_norm, name="grad_norm")
+
+    optimizer.step()
+
+    return TrainingStepResult(
+        metrics=_breakdown_to_metrics(loss_breakdown),
+        grad_norm=grad_norm,
+    )
+
+
+def _tensor_to_float(tensor: torch.Tensor | None) -> float | None:
+    if tensor is None:
+        return None
+    return float(tensor.detach().item())
+
+
+def _require_finite_scalar(value: float, *, name: str) -> None:
+    if not math.isfinite(value):
+        msg = f"{name} must be finite, got {value}"
+        raise ValueError(msg)
+
+
+def _breakdown_to_metrics(breakdown: TrainingLossBreakdown) -> TrainingStepMetrics:
+    return TrainingStepMetrics(
+        total=float(breakdown.total.detach().item()),
+        policy_normal=_tensor_to_float(breakdown.policy_normal),
+        policy_style=_tensor_to_float(breakdown.policy_style),
+        q_normal_result=_tensor_to_float(breakdown.q_normal_result),
+        q_nyugyoku=_tensor_to_float(breakdown.q_nyugyoku),
+        outcome=_tensor_to_float(breakdown.outcome),
+        moves_left=_tensor_to_float(breakdown.moves_left),
+    )
