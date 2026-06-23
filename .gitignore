@@ -4,6 +4,7 @@
 # Python
 /.venv/
 /.uv-cache/
+/.tmp/
 /.pytest_cache/
 /.ruff_cache/
 /.mypy_cache/
