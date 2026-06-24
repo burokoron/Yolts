@@ -672,6 +672,36 @@ legal_moves:
 
 feature tensor を保存する場合は、`feature_version` と `encoder_config_id` を必ず保存する。
 
+#### v0 実装
+
+現段階の v0 実装は、`tamanobori.data` の JSONL helper として `TrainingSample` の最小永続化境界を提供する。
+
+```text
+training_sample_to_dict
+training_sample_from_dict
+write_training_sample_jsonl
+read_training_sample_jsonl
+```
+
+v0 の JSONL shard は、`TrainingSample` dataclass field 名をそのまま JSON key に使う。tuple field は JSON array として保存し、読込時に tuple へ戻す。nested target は以下の dict 表現を使う。
+
+```text
+SparseMoveDistribution:
+  moves: int[]
+  probs: float[]
+
+SparseMoveValues:
+  moves: int[]
+  values: float[]
+
+TargetLossWeights:
+  各 loss weight field の dict
+```
+
+読込時は missing key、unknown key、malformed JSON、nested object の型不一致を `ValueError` にする。JSONL 読込では行番号をエラー文に含める。構築後は `sample.validate(MOVE_LABEL_SIZE)` を呼び、壊れた sample は dataset に入れない。
+
+v0 は正式な dataset artifact ではなく、次段の in-memory sampler や feature encoder 接続の前提となる最小 I/O 層である。`DatasetRegistry`、`TrainingDatasetMetadata`、train-validation split、`DatasetSampler` は後続コミットで追加する。
+
 ### 5.3 dataset split
 
 validation split は、sample 単位ではなく source 単位のリークを避ける。
