@@ -9,6 +9,7 @@ import torch.nn as nn
 from torch.optim import Optimizer
 
 from tamanobori.data import TrainingSample
+from tamanobori.training.batch import TrainingBatch
 from tamanobori.training.loss import (
     TrainingLossBreakdown,
     TrainingLossConfig,
@@ -53,6 +54,29 @@ class TrainingStepResult:
     metrics: TrainingStepMetrics
     # Logged even when grad_clip_norm is None (clipping skipped, norm still computed).
     grad_norm: float
+
+
+def train_one_batch(
+    network: nn.Module,
+    optimizer: Optimizer,
+    batch: TrainingBatch,
+    config: TrainingStepConfig | None = None,
+) -> TrainingStepResult:
+    """Run a single optimizer step on one validated encoded-feature batch.
+
+    Calls ``batch.validate()`` first. On validation failure, raises ``ValueError``
+    without running the optimizer step.
+    """
+    batch.validate()
+    _validate_features_network_device(batch.features1, batch.features2, network)
+    return train_one_step(
+        network,
+        optimizer,
+        batch.features1,
+        batch.features2,
+        batch.samples,
+        config=config,
+    )
 
 
 def train_one_step(
@@ -106,6 +130,25 @@ def _tensor_to_float(tensor: torch.Tensor | None) -> float | None:
     if tensor is None:
         return None
     return float(tensor.detach().item())
+
+
+def _validate_features_network_device(
+    features1: torch.Tensor,
+    features2: torch.Tensor,
+    network: nn.Module,
+) -> None:
+    param = next(network.parameters(), None)
+    if param is None:
+        return
+
+    network_device = param.device
+    for name, features in (("features1", features1), ("features2", features2)):
+        if features.device != network_device:
+            msg = (
+                f"{name} device must match network device: "
+                f"{features.device} != {network_device}"
+            )
+            raise ValueError(msg)
 
 
 def _require_finite_scalar(value: float, *, name: str) -> None:

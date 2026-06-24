@@ -875,6 +875,8 @@ rule_version
 
 ### 7.3 TrainingBatch
 
+現実装 v0 では、tensorized target ではなく `TrainingSample` を束ねた encoded batch 境界として `tamanobori.training.TrainingBatch` を公開する。`features1` / `features2` と `samples` の基本契約は `TrainingBatch.validate()` で検査し、`train_one_batch` が既存の `train_one_step` に委譲する。v0 の `validate()` は shape・finite・floating-point dtype・`features1` / `features2` の device 一致を見る。`train_one_batch` はさらに feature tensor と network parameter の device 一致も検査する。検証に失敗した場合は `ValueError` を返し、optimizer step は行わない。以下の tensorized target / target mask 類は、loss 入力を `TrainingSample` から batch tensor へ移す別コミットで扱う。
+
 trainer に渡す batch は以下の構造体相当とする。
 
 ```python

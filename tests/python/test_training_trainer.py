@@ -15,8 +15,10 @@ from tamanobori.data import (
 from tamanobori.network import BakuretsuTamanoboriNetwork, NetworkConfig
 from tamanobori.network.output import NetworkOutput
 from tamanobori.training import (
+    TrainingBatch,
     TrainingLossConfig,
     TrainingStepConfig,
+    train_one_batch,
     train_one_step,
 )
 from tamanobori.training.loss import TrainingLossBreakdown
@@ -129,6 +131,18 @@ def _toy_training_setup(
         for index in range(batch_size)
     ]
     return network, optimizer, features1, features2, samples
+
+
+def _make_batch(
+    features1: torch.Tensor,
+    features2: torch.Tensor,
+    samples: list[TrainingSample],
+) -> TrainingBatch:
+    return TrainingBatch(
+        features1=features1,
+        features2=features2,
+        samples=tuple(samples),
+    )
 
 
 def test_train_one_step_updates_parameters_and_returns_finite_metrics() -> None:
@@ -272,6 +286,202 @@ def test_train_one_step_rejects_non_finite_grad_norm(
 
     with pytest.raises(ValueError, match="grad_norm must be finite"):
         train_one_step(network, optimizer, features1, features2, samples)
+
+    after = _param_snapshot(network)
+    _assert_params_unchanged(before, after)
+
+
+def test_train_one_batch_updates_parameters_and_returns_finite_metrics() -> None:
+    network, optimizer, features1, features2, samples = _toy_training_setup()
+    batch = _make_batch(features1, features2, samples)
+    before = _param_snapshot(network)
+
+    result = train_one_batch(network, optimizer, batch)
+
+    after = _param_snapshot(network)
+    changed = any(not torch.equal(before[name], after[name]) for name in before)
+    assert changed
+
+    assert math.isfinite(result.metrics.total)
+    assert result.metrics.policy_normal is not None
+    assert math.isfinite(result.metrics.policy_normal)
+    assert math.isfinite(result.grad_norm)
+
+
+@pytest.mark.parametrize(
+    ("features1_shape", "features2_shape", "match"),
+    [
+        (
+            (2, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
+            (2, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
+            "batch size must match len\\(samples\\)",
+        ),
+        (
+            (1, FEATURES1_NUM - 1, BOARD_SIZE, BOARD_SIZE),
+            (1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
+            "features1 channel count must be",
+        ),
+        (
+            (1, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
+            (1, FEATURES2_NUM - 1, BOARD_SIZE, BOARD_SIZE),
+            "features2 channel count must be",
+        ),
+        (
+            (1, FEATURES1_NUM, BOARD_SIZE - 1, BOARD_SIZE),
+            (1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
+            "features1 spatial size must be",
+        ),
+        (
+            (1, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
+            (1, FEATURES2_NUM, BOARD_SIZE - 1, BOARD_SIZE),
+            "features2 spatial size must be",
+        ),
+        (
+            (FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
+            (1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
+            "features1 must be rank 4",
+        ),
+        (
+            (1, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
+            (FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
+            "features2 must be rank 4",
+        ),
+        (
+            (1, 1, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
+            (1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
+            "features1 must be rank 4",
+        ),
+        (
+            (1, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
+            (1, 1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
+            "features2 must be rank 4",
+        ),
+    ],
+)
+def test_train_one_batch_rejects_invalid_feature_shapes(
+    features1_shape: tuple[int, ...],
+    features2_shape: tuple[int, ...],
+    match: str,
+) -> None:
+    network, optimizer, _, _, samples = _toy_training_setup()
+    features1 = torch.randn(*features1_shape)
+    features2 = torch.randn(*features2_shape)
+    batch = _make_batch(features1, features2, samples)
+    before = _param_snapshot(network)
+
+    with pytest.raises(ValueError, match=match):
+        train_one_batch(network, optimizer, batch)
+
+    after = _param_snapshot(network)
+    _assert_params_unchanged(before, after)
+
+
+@pytest.mark.parametrize(
+    ("feature_name", "value"),
+    [
+        ("features1", float("nan")),
+        ("features1", float("inf")),
+        ("features2", float("nan")),
+        ("features2", float("inf")),
+    ],
+)
+def test_train_one_batch_rejects_non_finite_features(
+    feature_name: str,
+    value: float,
+) -> None:
+    network, optimizer, features1, features2, samples = _toy_training_setup()
+    channel_count = FEATURES1_NUM if feature_name == "features1" else FEATURES2_NUM
+    bad_features = torch.full(
+        (1, channel_count, BOARD_SIZE, BOARD_SIZE),
+        value,
+    )
+    if feature_name == "features1":
+        features1 = bad_features
+    else:
+        features2 = bad_features
+    batch = _make_batch(features1, features2, samples)
+    before = _param_snapshot(network)
+
+    with pytest.raises(ValueError, match=f"{feature_name} must not contain NaN or inf"):
+        train_one_batch(network, optimizer, batch)
+
+    after = _param_snapshot(network)
+    _assert_params_unchanged(before, after)
+
+
+@pytest.mark.parametrize(
+    ("feature_name", "dtype"),
+    [
+        ("features1", torch.int64),
+        ("features2", torch.int64),
+    ],
+)
+def test_train_one_batch_rejects_non_floating_features(
+    feature_name: str,
+    dtype: torch.dtype,
+) -> None:
+    network, optimizer, features1, features2, samples = _toy_training_setup()
+    channel_count = FEATURES1_NUM if feature_name == "features1" else FEATURES2_NUM
+    bad_features = torch.ones(
+        (1, channel_count, BOARD_SIZE, BOARD_SIZE),
+        dtype=dtype,
+    )
+    if feature_name == "features1":
+        features1 = bad_features
+    else:
+        features2 = bad_features
+    batch = _make_batch(features1, features2, samples)
+    before = _param_snapshot(network)
+
+    with pytest.raises(
+        ValueError, match=f"{feature_name} dtype must be floating point"
+    ):
+        train_one_batch(network, optimizer, batch)
+
+    after = _param_snapshot(network)
+    _assert_params_unchanged(before, after)
+
+
+def test_train_one_batch_rejects_feature_device_mismatch() -> None:
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required to test cross-device feature mismatch")
+
+    network, optimizer, features1, features2, samples = _toy_training_setup()
+    features2 = features2.to("cuda")
+    batch = _make_batch(features1, features2, samples)
+    before = _param_snapshot(network)
+
+    with pytest.raises(ValueError, match="features1 and features2 devices must match"):
+        train_one_batch(network, optimizer, batch)
+
+    after = _param_snapshot(network)
+    _assert_params_unchanged(before, after)
+
+
+def test_train_one_batch_rejects_network_feature_device_mismatch() -> None:
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required to test network/feature device mismatch")
+
+    network, optimizer, features1, features2, samples = _toy_training_setup()
+    network = network.to("cuda")
+    batch = _make_batch(features1, features2, samples)
+    before = _param_snapshot(network)
+
+    with pytest.raises(ValueError, match="features1 device must match network device"):
+        train_one_batch(network, optimizer, batch)
+
+    after = _param_snapshot(network)
+    _assert_params_unchanged(before, after)
+
+
+def test_train_one_batch_rejects_invalid_training_sample() -> None:
+    network, optimizer, features1, features2, samples = _toy_training_setup()
+    invalid_sample = _make_sample(legal_moves=())
+    batch = _make_batch(features1, features2, [invalid_sample])
+    before = _param_snapshot(network)
+
+    with pytest.raises(ValueError, match="legal_moves must not be empty"):
+        train_one_batch(network, optimizer, batch)
 
     after = _param_snapshot(network)
     _assert_params_unchanged(before, after)
