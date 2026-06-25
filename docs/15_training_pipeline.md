@@ -734,7 +734,19 @@ split_training_dataset
 
 `split_training_dataset(dataset, config=None)` は、読み込んだ `TrainingDataset.samples` を `source + source_game_id` 単位で train / validation に分ける。同一 `source_game_id` の sample は必ず同じ側へ入れ、分割は `dataset.registry.dataset_id`、`seed`、group key から作る安定 hash で決める。train 側・validation 側それぞれで元 dataset の sample 順を保つ。`source_game_id is None`、group 数 1、無効な `validation_ratio` は `ValueError` にする。
 
-v0 はまだ mini-batch 生成器や feature encoder 接続ではない。`TrainingDatasetMetadata`、`DatasetSampler`、feature encoder 接続は後続コミットで追加する。
+**DatasetSampler**
+
+```text
+DatasetSamplerConfig
+TrainingSampleBatch
+DatasetSampler
+```
+
+`DatasetSampler(samples, config)` は split 後の `train_samples` / `validation_samples` などの sample sequence を受け取り、`iter_epoch(epoch=0)` で `TrainingSampleBatch` を返す。`shuffle=True` の順序は `seed + epoch + sample_id + original_index` から作る安定 hash sort とする。`drop_last` で端数 batch の扱いを制御する。`batch_size <= 0`、空 samples、`epoch < 0` は `ValueError` にする。`drop_last=True` かつ `len(samples) < batch_size` のときは full batch を 1 つも作れないため、`iter_epoch` 呼び出し時に `ValueError` にする。
+
+`TrainingSampleBatch.batch_index` は epoch 内で 0 から始まる。optimizer step などの global index は呼び出し側が `epoch * batches_per_epoch + batch_index` などで組み立てる。trainer 接続コミットで global step の責務を明記してもよい。
+
+v0 はまだ source/mode/outcome weighting、同一 game 抑制、feature encoder 接続、`TrainingBatch` 生成ではない。tensorized target は後続コミットで扱う。
 
 ### 5.3 dataset split
 

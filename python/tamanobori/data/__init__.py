@@ -6,6 +6,11 @@ from tamanobori.data.dataset_registry import (
     read_dataset_registry_json,
     write_dataset_registry_json,
 )
+from tamanobori.data.dataset_sampler import (
+    DatasetSampler,
+    DatasetSamplerConfig,
+    TrainingSampleBatch,
+)
 from tamanobori.data.training_dataset import TrainingDataset, read_training_dataset
 from tamanobori.data.training_dataset_split import (
     TrainingDatasetSplit,
@@ -27,6 +32,8 @@ from tamanobori.data.training_sample_shard import (
 
 __all__ = [
     "DatasetRegistryEntry",
+    "DatasetSampler",
+    "DatasetSamplerConfig",
     "SparseMoveDistribution",
     "SparseMoveValues",
     "TargetLossWeights",
@@ -34,6 +41,7 @@ __all__ = [
     "TrainingDatasetSplit",
     "TrainingDatasetSplitConfig",
     "TrainingSample",
+    "TrainingSampleBatch",
     "build_dataset_registry_entry",
     "dataset_registry_entry_from_dict",
     "dataset_registry_entry_to_dict",
