@@ -674,7 +674,9 @@ feature tensor を保存する場合は、`feature_version` と `encoder_config_
 
 #### v0 実装
 
-現段階の v0 実装は、`tamanobori.data` の JSONL helper として `TrainingSample` の最小永続化境界を提供する。
+現段階の v0 実装は、`tamanobori.data` に JSONL shard、`DatasetRegistry`、TrainingDataset reader の最小 I/O 境界を置く。
+
+**TrainingSample JSONL shard**
 
 ```text
 training_sample_to_dict
@@ -700,7 +702,29 @@ TargetLossWeights:
 
 読込時は missing key、unknown key、malformed JSON、nested object の型不一致を `ValueError` にする。JSONL 読込では行番号をエラー文に含める。構築後は `sample.validate(MOVE_LABEL_SIZE)` を呼び、壊れた sample は dataset に入れない。
 
-v0 は正式な dataset artifact ではなく、次段の in-memory sampler や feature encoder 接続の前提となる最小 I/O 層である。`DatasetRegistry`、`TrainingDatasetMetadata`、train-validation split、`DatasetSampler` は後続コミットで追加する。
+**DatasetRegistry**
+
+```text
+DatasetRegistryEntry
+build_dataset_registry_entry
+dataset_registry_entry_to_dict
+dataset_registry_entry_from_dict
+write_dataset_registry_json
+read_dataset_registry_json
+```
+
+registry JSON は dataset 全体の `sample_count`、source / mode / outcome / start_position_source / tag counts、version、outcome class order、lineage を保持する。`build_dataset_registry_entry` は sample 列から counts と version を再集計し、空 dataset は拒否する。
+
+**TrainingDataset reader**
+
+```text
+TrainingDataset
+read_training_dataset
+```
+
+`read_training_dataset(registry_path, shard_paths)` は registry JSON を読み、呼び出し側が渡す `shard_id -> path` mapping から shard を registry の `shard_ids` 順に読む。`shard_paths` の key は registry の `shard_ids` と完全一致させる。missing / unknown key、空 shard、registry と shard 実データの不一致は `ValueError` にする。連結 sample から `build_dataset_registry_entry(...)` で再集計し、`sample_count`、各 counts、`feature_version`、`move_label_version` が registry と一致することを確認する。`dataset_version`、`target_version`、`outcome_class_order` は registry JSON 読込時に既に検査済みであり、lineage は shard から再導出できない registry メタデータとして読込結果をそのまま信頼する。
+
+v0 はまだ正式な train / validation split や mini-batch 生成器ではない。`TrainingDatasetMetadata`、train-validation split、`DatasetSampler`、feature encoder 接続は後続コミットで追加する。
 
 ### 5.3 dataset split
 

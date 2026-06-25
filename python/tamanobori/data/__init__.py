@@ -6,6 +6,7 @@ from tamanobori.data.dataset_registry import (
     read_dataset_registry_json,
     write_dataset_registry_json,
 )
+from tamanobori.data.training_dataset import TrainingDataset, read_training_dataset
 from tamanobori.data.training_sample import (
     SparseMoveDistribution,
     SparseMoveValues,
@@ -24,11 +25,13 @@ __all__ = [
     "SparseMoveDistribution",
     "SparseMoveValues",
     "TargetLossWeights",
+    "TrainingDataset",
     "TrainingSample",
     "build_dataset_registry_entry",
     "dataset_registry_entry_from_dict",
     "dataset_registry_entry_to_dict",
     "read_dataset_registry_json",
+    "read_training_dataset",
     "read_training_sample_jsonl",
     "training_sample_from_dict",
     "training_sample_to_dict",
