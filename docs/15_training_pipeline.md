@@ -724,7 +724,17 @@ read_training_dataset
 
 `read_training_dataset(registry_path, shard_paths)` は registry JSON を読み、呼び出し側が渡す `shard_id -> path` mapping から shard を registry の `shard_ids` 順に読む。`shard_paths` の key は registry の `shard_ids` と完全一致させる。missing / unknown key、空 shard、registry と shard 実データの不一致は `ValueError` にする。連結 sample から `build_dataset_registry_entry(...)` で再集計し、`sample_count`、各 counts、`feature_version`、`move_label_version` が registry と一致することを確認する。`dataset_version`、`target_version`、`outcome_class_order` は registry JSON 読込時に既に検査済みであり、lineage は shard から再導出できない registry メタデータとして読込結果をそのまま信頼する。
 
-v0 はまだ正式な train / validation split や mini-batch 生成器ではない。`TrainingDatasetMetadata`、train-validation split、`DatasetSampler`、feature encoder 接続は後続コミットで追加する。
+**TrainingDataset split**
+
+```text
+TrainingDatasetSplitConfig
+TrainingDatasetSplit
+split_training_dataset
+```
+
+`split_training_dataset(dataset, config=None)` は、読み込んだ `TrainingDataset.samples` を `source + source_game_id` 単位で train / validation に分ける。同一 `source_game_id` の sample は必ず同じ側へ入れ、分割は `dataset.registry.dataset_id`、`seed`、group key から作る安定 hash で決める。train 側・validation 側それぞれで元 dataset の sample 順を保つ。`source_game_id is None`、group 数 1、無効な `validation_ratio` は `ValueError` にする。
+
+v0 はまだ mini-batch 生成器や feature encoder 接続ではない。`TrainingDatasetMetadata`、`DatasetSampler`、feature encoder 接続は後続コミットで追加する。
 
 ### 5.3 dataset split
 
