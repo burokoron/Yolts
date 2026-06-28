@@ -1,4 +1,10 @@
 from tamanobori.training.batch import TrainingBatch
+from tamanobori.training.batch_builder import (
+    EncodedFeaturePair,
+    FeatureTensorProvider,
+    NpzFeatureProvider,
+    build_training_batch,
+)
 from tamanobori.training.checkpoint import (
     CheckpointMetadata,
     LoadedNetworkCheckpoint,
@@ -20,8 +26,12 @@ from tamanobori.training.trainer import (
 
 __all__ = [
     "CheckpointMetadata",
+    "EncodedFeaturePair",
+    "FeatureTensorProvider",
     "LoadedNetworkCheckpoint",
+    "NpzFeatureProvider",
     "TrainingBatch",
+    "build_training_batch",
     "TrainingLossBreakdown",
     "TrainingLossConfig",
     "TrainingStepConfig",

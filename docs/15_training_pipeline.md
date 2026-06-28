@@ -746,7 +746,20 @@ DatasetSampler
 
 `TrainingSampleBatch.batch_index` は epoch 内で 0 から始まる。optimizer step などの global index は呼び出し側が `epoch * batches_per_epoch + batch_index` などで組み立てる。trainer 接続コミットで global step の責務を明記してもよい。
 
-v0 はまだ source/mode/outcome weighting、同一 game 抑制、feature encoder 接続、`TrainingBatch` 生成ではない。tensorized target は後続コミットで扱う。
+v0 はまだ source/mode/outcome weighting、同一 game 抑制、SFEN からの training-time feature encode、trainer epoch loop 接続ではない。tensorized target は後続コミットで扱う。
+
+**Precomputed feature tensor loader / TrainingBatch builder**
+
+```text
+EncodedFeaturePair
+FeatureTensorProvider
+NpzFeatureProvider
+build_training_batch
+```
+
+`NpzFeatureProvider(root, dtype=torch.float32, device=None)` は、`features_ref` を provider `root` からの相対 path として `.npz` feature artifact を読む。absolute path と `..` を含む parent traversal は `ValueError` にする。artifact は `features1`、`features2`、`feature_version`、`encoder_config_id` を必須 key とし、`features1` は `[62, 9, 9]`、`features2` は `[119, 9, 9]` を要求する。bool / numeric array は指定 `dtype` の floating tensor へ変換し、NaN / inf を拒否する。artifact の `feature_version` は `TrainingSample.feature_version` と一致必須、`encoder_config_id` は v0 では non-empty のみ検査する。
+
+`build_training_batch(sample_batch, feature_provider)` は `TrainingSampleBatch.samples` の順序を保ったまま feature を stack し、既存の `TrainingBatch` を構築する。`features_ref is None`、path 検証失敗、artifact 不整合、version mismatch は `ValueError` にする。生成後は `TrainingBatch.validate()` を通す。v0 は precomputed tensor path のみを扱い、Rust `encode_input_features` binding は次コミットで接続する。
 
 ### 5.3 dataset split
 

@@ -8,6 +8,13 @@ readme = "README.md"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "numpy>=2.4.6",
+]
+
+[project.optional-dependencies]
+cpu = [
+    "torch>=2.12.1",
+]
+cuda = [
     "torch>=2.12.1",
 ]
 
@@ -20,6 +27,22 @@ dev = [
 
 [tool.uv]
 package = false
+conflicts = [
+    [
+        { extra = "cpu" },
+        { extra = "cuda" },
+    ],
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu130", extra = "cuda", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
 
 [tool.pytest.ini_options]
 pythonpath = ["python"]
@@ -27,6 +50,9 @@ testpaths = ["tests/python"]
 # Windows sandbox の権限で .pytest_cache がノイズになることがあるため、
 # pytest の cache provider は無効化する。
 addopts = ["-p", "no:cacheprovider"]
+markers = [
+    "cuda: requires CUDA-enabled PyTorch and a CUDA-capable GPU",
+]
 
 [tool.ruff]
 line-length = 88

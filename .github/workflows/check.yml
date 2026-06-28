@@ -37,10 +37,10 @@ jobs:
       - name: Set up Python
         run: uv python install 3.11
       - name: Check formatting
-        run: uv run ruff format --check python tests/python
+        run: uv run --extra cpu ruff format --check python tests/python
       - name: Run ruff
-        run: uv run ruff check python tests/python
+        run: uv run --extra cpu ruff check python tests/python
       - name: Run ty
-        run: uv run ty check python tests/python
+        run: uv run --extra cpu ty check python tests/python
       - name: Run pytest
-        run: uv run pytest
+        run: uv run --extra cpu pytest -m "not cuda"

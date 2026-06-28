@@ -442,9 +442,10 @@ def test_train_one_batch_rejects_non_floating_features(
     _assert_params_unchanged(before, after)
 
 
+@pytest.mark.cuda
 def test_train_one_batch_rejects_feature_device_mismatch() -> None:
     if not torch.cuda.is_available():
-        pytest.skip("CUDA is required to test cross-device feature mismatch")
+        pytest.fail("CUDA-enabled PyTorch is required for this test")
 
     network, optimizer, features1, features2, samples = _toy_training_setup()
     features2 = features2.to("cuda")
@@ -458,9 +459,10 @@ def test_train_one_batch_rejects_feature_device_mismatch() -> None:
     _assert_params_unchanged(before, after)
 
 
+@pytest.mark.cuda
 def test_train_one_batch_rejects_network_feature_device_mismatch() -> None:
     if not torch.cuda.is_available():
-        pytest.skip("CUDA is required to test network/feature device mismatch")
+        pytest.fail("CUDA-enabled PyTorch is required for this test")
 
     network, optimizer, features1, features2, samples = _toy_training_setup()
     network = network.to("cuda")

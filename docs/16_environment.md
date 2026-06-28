@@ -78,10 +78,11 @@ Python は `uv` で管理する。
 標準チェックは以下である。
 
 ```powershell
-uv run ruff format --check python tests/python
-uv run ruff check python tests/python
-uv run ty check python tests/python
-uv run pytest
+uv run --extra cpu ruff format --check python tests/python
+uv run --extra cpu ruff check python tests/python
+uv run --extra cpu ty check python tests/python
+uv run --extra cpu pytest -m "not cuda"
+uv run --extra cuda pytest -m cuda
 ```
 
 まとめて実行する場合は以下を使う。
@@ -90,9 +91,25 @@ uv run pytest
 .\scripts\check_python.cmd
 ```
 
-GitHub Actions でも同じ Python gate を実行する。
+ローカルの `.\scripts\check_python.cmd` と `.\scripts\check_all.cmd` は、CPU test に加えて CUDA test も実行する。CUDA test は CUDA 対応 PyTorch と CUDA-capable GPU を必須とし、`pytest.mark.cuda` で明示する。CUDA test だけを確認する場合は以下を使う。
 
-PyTorch は初期 scaffold の依存には定義しない。network 実装を入れる段階で、dependency group、optional extra、または実行環境別 lock のどれで扱うかを決めてから追加する。
+```powershell
+.\scripts\check_python_gpu.cmd
+```
+
+PyTorch は optional dependency として CPU / CUDA 環境を分ける。CPU 環境では以下を使う。
+
+```powershell
+uv sync --extra cpu
+```
+
+CUDA 環境は Linux / Windows 向けで、PyTorch の CUDA wheel を `pytorch-cu130` index から取得する。CUDA 環境では以下を使う。
+
+```powershell
+uv sync --extra cuda
+```
+
+GitHub Actions は CPU 環境で実行するため、`--extra cpu` と `pytest -m "not cuda"` のみを実行する。GPU 専用 test はローカル RTX 3090 環境の品質ゲートで確認する。
 
 ---
 

@@ -1,5 +1,6 @@
 $ErrorActionPreference = "Stop"
 
-& "$PSScriptRoot\check_rust.ps1"
-& "$PSScriptRoot\check_python.ps1"
+. "$PSScriptRoot\_lib.ps1"
 
+Invoke-Checked { & "$PSScriptRoot\check_rust.ps1" }
+Invoke-Checked { & "$PSScriptRoot\check_python.ps1" }
