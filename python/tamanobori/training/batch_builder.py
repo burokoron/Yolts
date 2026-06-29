@@ -110,7 +110,7 @@ class RustFeatureProvider:
             )
             raise ValueError(msg)
 
-        features1 = _bool_flat_to_tensor(
+        features1 = _bytes_flat_to_tensor(
             features1_flat,
             expected_shape=_EXPECTED_FEATURES1_SHAPE,
             field_name="features1",
@@ -118,7 +118,7 @@ class RustFeatureProvider:
             dtype=self._dtype,
             device=self._device,
         )
-        features2 = _bool_flat_to_tensor(
+        features2 = _bytes_flat_to_tensor(
             features2_flat,
             expected_shape=_EXPECTED_FEATURES2_SHAPE,
             field_name="features2",
@@ -287,8 +287,8 @@ def _read_non_empty_string(
     return text
 
 
-def _bool_flat_to_tensor(
-    flat: list[bool],
+def _bytes_flat_to_tensor(
+    flat: bytes,
     *,
     expected_shape: tuple[int, int, int],
     field_name: str,
@@ -304,7 +304,12 @@ def _bool_flat_to_tensor(
         )
         raise ValueError(msg)
 
-    array = np.asarray(flat, dtype=np.float32).reshape(expected_shape)
+    array = np.frombuffer(flat, dtype=np.uint8)
+    if bool((array > 1).any()):
+        msg = f"{field_name} for sample {sample_id!r} must contain only 0 or 1 bytes"
+        raise ValueError(msg)
+
+    array = array.reshape(expected_shape).astype(np.float32)
     tensor = torch.from_numpy(array).to(dtype=dtype)
     if device is not None:
         tensor = tensor.to(device=device)

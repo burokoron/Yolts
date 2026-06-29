@@ -380,14 +380,16 @@ def test_rust_encode_input_features_returns_expected_shape() -> None:
     feature_version, features1, features2 = _rust.encode_input_features(_STARTPOS_SFEN)
 
     assert feature_version == FEATURE_VERSION
+    assert isinstance(features1, bytes)
+    assert isinstance(features2, bytes)
     assert len(features1) == FEATURES1_NUM * BOARD_SIZE * BOARD_SIZE
     assert len(features2) == FEATURES2_NUM * BOARD_SIZE * BOARD_SIZE
-    assert all(isinstance(value, bool) for value in features1[:8])
-    assert all(isinstance(value, bool) for value in features2[:8])
+    features1_array = np.frombuffer(features1, dtype=np.uint8)
+    features2_array = np.frombuffer(features2, dtype=np.uint8)
+    assert np.all((features1_array == 0) | (features1_array == 1))
+    assert np.all((features2_array == 0) | (features2_array == 1))
 
-    features1_planes = np.asarray(features1, dtype=np.bool_).reshape(
-        FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE
-    )
+    features1_planes = features1_array.reshape(FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE)
     # crates/tamanobori-core/src/tests/piece_features.rs の初期局面検査と揃える。
     own_pawn_plane = 0
     opponent_pawn_plane = 31
@@ -484,11 +486,13 @@ def test_rust_feature_provider_rejects_feature_version_mismatch(
 ) -> None:
     sample = _make_sample(sample_id="sample-version", features_ref=None)
 
-    def _wrong_version(_sfen: str) -> tuple[str, list[bool], list[bool]]:
+    def _wrong_version(_sfen: str) -> tuple[str, bytes, bytes]:
+        size1 = FEATURES1_NUM * BOARD_SIZE * BOARD_SIZE
+        size2 = FEATURES2_NUM * BOARD_SIZE * BOARD_SIZE
         return (
             "feature_v0_other",
-            [False] * (FEATURES1_NUM * BOARD_SIZE * BOARD_SIZE),
-            [False] * (FEATURES2_NUM * BOARD_SIZE * BOARD_SIZE),
+            bytes(size1),
+            bytes(size2),
         )
 
     monkeypatch.setattr(_rust, "encode_input_features", _wrong_version)
@@ -511,20 +515,47 @@ def test_rust_feature_provider_rejects_invalid_flat_length(
     bad_length: int,
 ) -> None:
     sample = _make_sample(sample_id="sample-length", features_ref=None)
-    good_features1 = [False] * (FEATURES1_NUM * BOARD_SIZE * BOARD_SIZE)
-    good_features2 = [False] * (FEATURES2_NUM * BOARD_SIZE * BOARD_SIZE)
+    size1 = FEATURES1_NUM * BOARD_SIZE * BOARD_SIZE
+    size2 = FEATURES2_NUM * BOARD_SIZE * BOARD_SIZE
+    good_features1 = bytes(size1)
+    good_features2 = bytes(size2)
     if field_name == "features1":
-        good_features1 = [False] * bad_length
+        good_features1 = bytes(bad_length)
     else:
-        good_features2 = [False] * bad_length
+        good_features2 = bytes(bad_length)
 
-    def _bad_lengths(_sfen: str) -> tuple[str, list[bool], list[bool]]:
+    def _bad_lengths(_sfen: str) -> tuple[str, bytes, bytes]:
         return (FEATURE_VERSION, good_features1, good_features2)
 
     monkeypatch.setattr(_rust, "encode_input_features", _bad_lengths)
     provider = RustFeatureProvider()
 
     with pytest.raises(ValueError, match=f"{field_name}.*length"):
+        provider.load_for_sample(sample)
+
+
+@pytest.mark.parametrize("field_name", ["features1", "features2"])
+def test_rust_feature_provider_rejects_non_binary_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+) -> None:
+    sample = _make_sample(sample_id="sample-bytes", features_ref=None)
+    size1 = FEATURES1_NUM * BOARD_SIZE * BOARD_SIZE
+    size2 = FEATURES2_NUM * BOARD_SIZE * BOARD_SIZE
+    features1 = bytearray(size1)
+    features2 = bytearray(size2)
+    if field_name == "features1":
+        features1[0] = 2
+    else:
+        features2[0] = 2
+
+    def _bad_bytes(_sfen: str) -> tuple[str, bytes, bytes]:
+        return (FEATURE_VERSION, bytes(features1), bytes(features2))
+
+    monkeypatch.setattr(_rust, "encode_input_features", _bad_bytes)
+    provider = RustFeatureProvider()
+
+    with pytest.raises(ValueError, match=f"{field_name}.*only 0 or 1 bytes"):
         provider.load_for_sample(sample)
 
 

@@ -763,11 +763,9 @@ tamanobori._rust.encode_input_features
 
 `NpzFeatureProvider(root, dtype=torch.float32, device=None)` は、`features_ref` を provider `root` からの相対 path として `.npz` feature artifact を読む。`load_for_sample(sample)` は従来の `load(features_ref, expected_feature_version=sample.feature_version)` 経路を使う。`features_ref is None`、absolute path、`..` を含む parent traversal、artifact 不整合、version mismatch は `ValueError` にする。artifact は `features1`、`features2`、`feature_version`、`encoder_config_id` を必須 key とし、`features1` は `[62, 9, 9]`、`features2` は `[119, 9, 9]` を要求する。bool / numeric array は指定 `dtype` の floating tensor へ変換し、NaN / inf を拒否する。artifact の `feature_version` は `TrainingSample.feature_version` と一致必須、`encoder_config_id` は v0 では non-empty のみ検査する。
 
-Rust/Python feature encoder 連携の正本は PyO3/maturin である。`crates/tamanobori-python` が `tamanobori._rust` を公開し、`encode_input_features(sfen: str) -> tuple[str, list[bool], list[bool]]` を提供する。戻り値は `feature_version`、flattened `features1`（長さ `62*81`）、flattened `features2`（長さ `119*81`）である。SFEN parse error は Python `ValueError` に変換する。subprocess CLI は作らない。
+Rust/Python feature encoder 連携の正本は PyO3/maturin である。`crates/tamanobori-python` が `tamanobori._rust` を公開し、`encode_input_features(sfen: str) -> tuple[str, bytes, bytes]` を提供する。戻り値は `feature_version`、flattened `features1`（長さ `62*81`）、flattened `features2`（長さ `119*81`）である。各 byte buffer は plane-major 順の `0` / `1` のみを格納する。SFEN parse error は Python `ValueError` に変換する。subprocess CLI は作らない。
 
-`RustFeatureProvider(dtype=torch.float32, device=None)` は `sample.sfen` を `tamanobori._rust.encode_input_features` に渡し、戻り値を `[62, 9, 9]` / `[119, 9, 9]` に reshape して floating tensor へ変換する。`dtype` / `device` の扱いは `NpzFeatureProvider` と同じである。feature version mismatch、長さ不一致、reshape 不一致は `ValueError` にする。`features_ref is None` の sample でも batch 構築できる。
-
-v0 の PyO3 戻り値は `list[bool]` であり、大きい batch では Python オブジェクト変換コストが支配的になりうる。trainer epoch loop 接続前に、`PyBytes` / `np.frombuffer` 経路への切替を follow-up として扱う。
+`RustFeatureProvider(dtype=torch.float32, device=None)` は `sample.sfen` を `tamanobori._rust.encode_input_features` に渡し、戻り値を `np.frombuffer(..., dtype=np.uint8)` で読み、`[62, 9, 9]` / `[119, 9, 9]` に reshape して floating tensor へ変換する。`dtype` / `device` の扱いは `NpzFeatureProvider` と同じである。feature version mismatch、長さ不一致、`0` / `1` 以外の byte、reshape 不一致は `ValueError` にする。`features_ref is None` の sample でも batch 構築できる。
 
 ### 5.3 dataset split
 
