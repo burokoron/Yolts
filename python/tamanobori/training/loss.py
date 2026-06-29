@@ -1,32 +1,21 @@
 from __future__ import annotations
 
 import math
-import operator
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, fields
-from typing import TypeVar
 
 import torch
 import torch.nn.functional as F
 
-from tamanobori.data import (
-    SparseMoveDistribution,
-    SparseMoveValues,
-    TargetLossWeights,
-    TrainingSample,
-)
+from tamanobori.data import TrainingSample
 from tamanobori.network.output import NetworkOutput, NetworkOutputShape
-
-T = TypeVar("T")
-
-LossWeightGetter = Callable[[TargetLossWeights], float]
-
-_POLICY_NORMAL_LOSS_WEIGHT_GETTER = operator.attrgetter("policy_normal")
-_POLICY_STYLE_LOSS_WEIGHT_GETTER = operator.attrgetter("policy_style")
-_Q_NORMAL_RESULT_LOSS_WEIGHT_GETTER = operator.attrgetter("q_normal_result")
-_Q_NYUGYOKU_LOSS_WEIGHT_GETTER = operator.attrgetter("q_nyugyoku")
-_OUTCOME_LOSS_WEIGHT_GETTER = operator.attrgetter("outcome")
-_MOVES_LEFT_LOSS_WEIGHT_GETTER = operator.attrgetter("moves_left")
+from tamanobori.training.batch import (
+    BatchTargetFields,
+    SparseBatchDistribution,
+    SparseBatchValues,
+    TrainingBatch,
+    build_batch_targets_from_samples,
+)
 
 
 @dataclass(frozen=True)
@@ -65,53 +54,93 @@ class TrainingLossBreakdown:
 
 def compute_training_loss(
     output: NetworkOutput,
-    samples: Sequence[TrainingSample],
+    batch: TrainingBatch | Sequence[TrainingSample],
     config: TrainingLossConfig | None = None,
 ) -> TrainingLossBreakdown:
     if config is None:
         config = _DEFAULT_TRAINING_LOSS_CONFIG
 
     config.validate()
+
+    if isinstance(batch, TrainingBatch):
+        samples = batch.samples
+        targets = _targets_from_training_batch(batch)
+    else:
+        samples = tuple(batch)
+        if not samples:
+            msg = "samples must not be empty"
+            raise ValueError(msg)
+        device = output.policy_normal_logits.device
+        targets = build_batch_targets_from_samples(samples, device=device)
+
+    return _compute_training_loss_from_targets(output, samples, targets, config)
+
+
+def _targets_from_training_batch(batch: TrainingBatch) -> BatchTargetFields:
+    return BatchTargetFields(
+        legal_move_mask=batch.legal_move_mask,
+        policy_normal_target=batch.policy_normal_target,
+        policy_style_target=batch.policy_style_target,
+        q_normal_result_target=batch.q_normal_result_target,
+        q_nyugyoku_target=batch.q_nyugyoku_target,
+        outcome_cause_target=batch.outcome_cause_target,
+        moves_left_target=batch.moves_left_target,
+        sample_weights=batch.sample_weights,
+        target_loss_weights=batch.target_loss_weights,
+        target_masks=batch.target_masks,
+    )
+
+
+def _compute_training_loss_from_targets(
+    output: NetworkOutput,
+    samples: Sequence[TrainingSample],
+    targets: BatchTargetFields,
+    config: TrainingLossConfig,
+) -> TrainingLossBreakdown:
     _validate_batch(output, samples)
 
     policy_normal = _compute_policy_head_loss(
         output.policy_normal_logits,
-        samples,
-        target_getter=lambda sample: sample.policy_normal_target,
-        loss_weight_getter=_POLICY_NORMAL_LOSS_WEIGHT_GETTER,
+        targets.legal_move_mask,
+        targets.policy_normal_target,
+        targets.target_masks.policy_normal,
+        targets.target_loss_weights.policy_normal,
         config_weight=config.policy_normal,
     )
     policy_style = _compute_policy_head_loss(
         output.policy_style_logits,
-        samples,
-        target_getter=lambda sample: sample.policy_style_target,
-        loss_weight_getter=_POLICY_STYLE_LOSS_WEIGHT_GETTER,
+        targets.legal_move_mask,
+        targets.policy_style_target,
+        targets.target_masks.policy_style,
+        targets.target_loss_weights.policy_style,
         config_weight=config.policy_style,
     )
     q_normal_result = _compute_q_head_loss(
         output.q_normal_result_raw,
-        samples,
-        target_getter=lambda sample: sample.q_normal_result_target,
-        loss_weight_getter=_Q_NORMAL_RESULT_LOSS_WEIGHT_GETTER,
+        targets.q_normal_result_target,
+        targets.target_masks.q_normal_result,
+        targets.target_loss_weights.q_normal_result,
         config_weight=config.q_normal_result,
     )
     q_nyugyoku = _compute_q_head_loss(
         output.q_nyugyoku_raw,
-        samples,
-        target_getter=lambda sample: sample.q_nyugyoku_target,
-        loss_weight_getter=_Q_NYUGYOKU_LOSS_WEIGHT_GETTER,
+        targets.q_nyugyoku_target,
+        targets.target_masks.q_nyugyoku,
+        targets.target_loss_weights.q_nyugyoku,
         config_weight=config.q_nyugyoku,
     )
     outcome = _compute_outcome_head_loss(
         output.outcome_cause_logits,
-        samples,
-        loss_weight_getter=_OUTCOME_LOSS_WEIGHT_GETTER,
+        targets.outcome_cause_target,
+        targets.target_masks.outcome,
+        targets.target_loss_weights.outcome,
         config_weight=config.outcome,
     )
     moves_left = _compute_moves_left_head_loss(
         output.moves_left_pred,
-        samples,
-        loss_weight_getter=_MOVES_LEFT_LOSS_WEIGHT_GETTER,
+        targets.moves_left_target,
+        targets.target_masks.moves_left,
+        targets.target_loss_weights.moves_left,
         config_weight=config.moves_left,
     )
 
@@ -184,28 +213,6 @@ def _validate_batch(output: NetworkOutput, samples: Sequence[TrainingSample]) ->
             raise ValueError(msg)
 
 
-def _sample_loss_weight(
-    sample: TrainingSample,
-    loss_weight_getter: LossWeightGetter,
-) -> float:
-    return sample.sample_weight * loss_weight_getter(sample.loss_weights)
-
-
-def _sample_head_term(
-    sample: TrainingSample,
-    target: T | None,
-    loss_weight_getter: LossWeightGetter,
-) -> tuple[T, float] | None:
-    if target is None:
-        return None
-
-    weight = _sample_loss_weight(sample, loss_weight_getter)
-    if weight <= 0.0:
-        return None
-
-    return target, weight
-
-
 def _weighted_mean_loss(
     terms: list[tuple[torch.Tensor, float]],
 ) -> torch.Tensor | None:
@@ -222,81 +229,69 @@ def _weighted_mean_loss(
     return weighted_sum / total_weight
 
 
-def _mask_illegal_logits(
-    logits: torch.Tensor,
-    legal_moves: tuple[int, ...],
-) -> torch.Tensor:
-    legal_mask = torch.zeros_like(logits, dtype=torch.bool)
-    legal_mask[list(legal_moves)] = True
-    return logits.masked_fill(~legal_mask, float("-inf"))
-
-
-def _policy_ce_loss_sample(
-    logits: torch.Tensor,
-    legal_moves: tuple[int, ...],
-    target: SparseMoveDistribution,
-) -> torch.Tensor:
-    masked_logits = _mask_illegal_logits(logits, legal_moves)
-    log_probs = F.log_softmax(masked_logits, dim=-1)
-
-    moves = torch.tensor(list(target.moves), device=logits.device, dtype=torch.long)
-    probs = logits.new_tensor(target.probs)
-    return -(probs * log_probs[moves]).sum()
-
-
 def _compute_policy_head_loss(
     logits: torch.Tensor,
-    samples: Sequence[TrainingSample],
+    legal_move_mask: torch.Tensor,
+    target: SparseBatchDistribution | None,
+    target_mask: torch.Tensor,
+    per_sample_weights: torch.Tensor,
     *,
-    target_getter,
-    loss_weight_getter: LossWeightGetter,
     config_weight: float,
 ) -> torch.Tensor | None:
-    if config_weight == 0.0:
+    if config_weight == 0.0 or target is None:
         return None
 
     terms: list[tuple[torch.Tensor, float]] = []
-    for index, sample in enumerate(samples):
-        term = _sample_head_term(sample, target_getter(sample), loss_weight_getter)
-        if term is None:
+    batch_size = logits.shape[0]
+    for index in range(batch_size):
+        if not target_mask[index].item():
             continue
 
-        target, weight = term
-        loss = _policy_ce_loss_sample(logits[index], sample.legal_moves, target)
+        weight = float(per_sample_weights[index].item())
+        if weight <= 0.0:
+            continue
+
+        entries = target.sample_indices == index
+        moves = target.moves[entries]
+        probs = target.probs[entries]
+
+        masked_logits = logits[index].masked_fill(
+            ~legal_move_mask[index], float("-inf")
+        )
+        log_probs = F.log_softmax(masked_logits, dim=-1)
+        loss = -(probs * log_probs[moves]).sum()
         terms.append((loss, weight))
 
     return _weighted_mean_loss(terms)
 
 
-def _q_loss_sample(
-    q_raw: torch.Tensor,
-    target: SparseMoveValues,
-) -> torch.Tensor:
-    moves = torch.tensor(list(target.moves), device=q_raw.device, dtype=torch.long)
-    q_pred = torch.tanh(q_raw[moves])
-    q_target = q_raw.new_tensor(target.values)
-    return F.smooth_l1_loss(q_pred, q_target)
-
-
 def _compute_q_head_loss(
     q_raw: torch.Tensor,
-    samples: Sequence[TrainingSample],
+    target: SparseBatchValues | None,
+    target_mask: torch.Tensor,
+    per_sample_weights: torch.Tensor,
     *,
-    target_getter,
-    loss_weight_getter: LossWeightGetter,
     config_weight: float,
 ) -> torch.Tensor | None:
-    if config_weight == 0.0:
+    if config_weight == 0.0 or target is None:
         return None
 
     terms: list[tuple[torch.Tensor, float]] = []
-    for index, sample in enumerate(samples):
-        term = _sample_head_term(sample, target_getter(sample), loss_weight_getter)
-        if term is None:
+    batch_size = q_raw.shape[0]
+    for index in range(batch_size):
+        if not target_mask[index].item():
             continue
 
-        target, weight = term
-        loss = _q_loss_sample(q_raw[index], target)
+        weight = float(per_sample_weights[index].item())
+        if weight <= 0.0:
+            continue
+
+        entries = target.sample_indices == index
+        moves = target.moves[entries]
+        values = target.values[entries]
+
+        q_pred = torch.tanh(q_raw[index, moves])
+        loss = F.smooth_l1_loss(q_pred, values)
         terms.append((loss, weight))
 
     return _weighted_mean_loss(terms)
@@ -304,27 +299,30 @@ def _compute_q_head_loss(
 
 def _compute_outcome_head_loss(
     logits: torch.Tensor,
-    samples: Sequence[TrainingSample],
+    outcome_target: torch.Tensor | None,
+    target_mask: torch.Tensor,
+    per_sample_weights: torch.Tensor,
     *,
-    loss_weight_getter: LossWeightGetter,
     config_weight: float,
 ) -> torch.Tensor | None:
-    if config_weight == 0.0:
+    if config_weight == 0.0 or outcome_target is None:
         return None
 
     terms: list[tuple[torch.Tensor, float]] = []
-    for index, sample in enumerate(samples):
-        term = _sample_head_term(
-            sample,
-            sample.outcome_cause_target,
-            loss_weight_getter,
-        )
-        if term is None:
+    batch_size = logits.shape[0]
+    for index in range(batch_size):
+        if not target_mask[index].item():
             continue
 
-        outcome_target, weight = term
-        target = logits.new_tensor(outcome_target, dtype=torch.long)
-        loss = F.cross_entropy(logits[index].unsqueeze(0), target.unsqueeze(0))
+        weight = float(per_sample_weights[index].item())
+        if weight <= 0.0:
+            continue
+
+        target_class = outcome_target[index]
+        loss = F.cross_entropy(
+            logits[index].unsqueeze(0),
+            target_class.unsqueeze(0),
+        )
         terms.append((loss, weight))
 
     return _weighted_mean_loss(terms)
@@ -332,27 +330,27 @@ def _compute_outcome_head_loss(
 
 def _compute_moves_left_head_loss(
     predictions: torch.Tensor,
-    samples: Sequence[TrainingSample],
+    moves_left_target: torch.Tensor | None,
+    target_mask: torch.Tensor,
+    per_sample_weights: torch.Tensor,
     *,
-    loss_weight_getter: LossWeightGetter,
     config_weight: float,
 ) -> torch.Tensor | None:
-    if config_weight == 0.0:
+    if config_weight == 0.0 or moves_left_target is None:
         return None
 
     terms: list[tuple[torch.Tensor, float]] = []
-    for index, sample in enumerate(samples):
-        term = _sample_head_term(
-            sample,
-            sample.moves_left_target,
-            loss_weight_getter,
-        )
-        if term is None:
+    batch_size = predictions.shape[0]
+    for index in range(batch_size):
+        if not target_mask[index].item():
             continue
 
-        moves_left_target, weight = term
+        weight = float(per_sample_weights[index].item())
+        if weight <= 0.0:
+            continue
+
         pred = predictions[index].squeeze(-1)
-        target = pred.new_tensor(moves_left_target)
+        target = moves_left_target[index]
         loss = F.smooth_l1_loss(pred, target)
         terms.append((loss, weight))
 

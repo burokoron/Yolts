@@ -9,7 +9,10 @@ import torch.nn as nn
 from torch.optim import Optimizer
 
 from tamanobori.data import TrainingSample
-from tamanobori.training.batch import TrainingBatch
+from tamanobori.training.batch import (
+    TrainingBatch,
+    training_batch_from_samples_and_features,
+)
 from tamanobori.training.loss import (
     TrainingLossBreakdown,
     TrainingLossConfig,
@@ -69,14 +72,7 @@ def train_one_batch(
     """
     batch.validate()
     _validate_features_network_device(batch.features1, batch.features2, network)
-    return train_one_step(
-        network,
-        optimizer,
-        batch.features1,
-        batch.features2,
-        batch.samples,
-        config=config,
-    )
+    return _train_one_batch_impl(network, optimizer, batch, config=config)
 
 
 def train_one_step(
@@ -88,6 +84,16 @@ def train_one_step(
     config: TrainingStepConfig | None = None,
 ) -> TrainingStepResult:
     """Run a single optimizer step on one encoded-feature batch."""
+    batch = training_batch_from_samples_and_features(features1, features2, samples)
+    return _train_one_batch_impl(network, optimizer, batch, config=config)
+
+
+def _train_one_batch_impl(
+    network: nn.Module,
+    optimizer: Optimizer,
+    batch: TrainingBatch,
+    config: TrainingStepConfig | None = None,
+) -> TrainingStepResult:
     if config is None:
         config = _DEFAULT_TRAINING_STEP_CONFIG
 
@@ -101,8 +107,8 @@ def train_one_step(
     network.train()
     optimizer.zero_grad(set_to_none=True)
 
-    output = network(features1, features2)
-    loss_breakdown = compute_training_loss(output, samples, loss_config)
+    output = network(batch.features1, batch.features2)
+    loss_breakdown = compute_training_loss(output, batch, loss_config)
 
     loss_value = float(loss_breakdown.total.detach().item())
     _require_finite_scalar(loss_value, name="loss.total")

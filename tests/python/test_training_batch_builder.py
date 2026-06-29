@@ -21,6 +21,7 @@ from tamanobori.training import (
     TrainingBatch,
     build_training_batch,
 )
+from tamanobori.training.batch import SparseBatchDistribution
 from tamanobori.versions import (
     BOARD_SIZE,
     FEATURE_VERSION,
@@ -112,6 +113,57 @@ def _feature_root(tmp_path: Path) -> Path:
     root = tmp_path / "feature_cache"
     root.mkdir()
     return root
+
+
+def _assert_sparse_distribution_matches_sample(
+    batch_target: SparseBatchDistribution | None,
+    *,
+    sample_index: int,
+    expected: SparseMoveDistribution,
+) -> None:
+    assert batch_target is not None
+    entries = batch_target.sample_indices == sample_index
+    assert entries.any().item()
+    assert batch_target.moves[entries].tolist() == list(expected.moves)
+    torch.testing.assert_close(
+        batch_target.probs[entries],
+        torch.tensor(expected.probs, dtype=torch.float32),
+    )
+    assert batch_target.sample_mask[sample_index].item()
+
+
+def test_build_training_batch_builds_target_tensors_in_sample_order(
+    tmp_path: Path,
+) -> None:
+    root = _feature_root(tmp_path)
+    samples = (
+        _make_sample(sample_id="sample-a", features_ref="a.npz"),
+        _make_sample(sample_id="sample-b", features_ref="b.npz"),
+    )
+    for sample in samples:
+        features_ref = sample.features_ref
+        assert features_ref is not None
+        _write_feature_npz(root / features_ref)
+
+    sample_batch = TrainingSampleBatch(samples=samples, epoch=0, batch_index=0)
+    batch = build_training_batch(sample_batch, NpzFeatureProvider(root))
+
+    assert batch.legal_move_mask.shape == (2, MOVE_LABEL_SIZE)
+    assert batch.legal_move_mask.dtype == torch.bool
+    for index, sample in enumerate(samples):
+        assert batch.legal_move_mask[index, list(sample.legal_moves)].all().item()
+        assert batch.target_masks.policy_normal[index].item()
+        assert sample.policy_normal_target is not None
+        _assert_sparse_distribution_matches_sample(
+            batch.policy_normal_target,
+            sample_index=index,
+            expected=sample.policy_normal_target,
+        )
+
+    assert not batch.target_masks.policy_style.any().item()
+    assert batch.policy_style_target is None
+    assert batch.sample_weights.tolist() == [1.0, 1.0]
+    batch.validate()
 
 
 def test_build_training_batch_preserves_sample_order(tmp_path: Path) -> None:
@@ -364,6 +416,52 @@ def test_build_training_batch_with_rust_feature_provider() -> None:
     assert batch.features2.shape == (2, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE)
     assert batch.features1.dtype == torch.float32
     assert batch.features2.dtype == torch.float32
+    batch.validate()
+
+
+@pytest.mark.cuda
+def test_build_training_batch_places_targets_on_provider_device(tmp_path: Path) -> None:
+    if not torch.cuda.is_available():
+        pytest.fail("CUDA-enabled PyTorch is required for this test")
+
+    root = _feature_root(tmp_path)
+    sample = _make_sample(sample_id="sample-cuda", features_ref="cuda.npz")
+    features_ref = sample.features_ref
+    assert features_ref is not None
+    _write_feature_npz(root / features_ref)
+    sample_batch = TrainingSampleBatch(samples=(sample,), epoch=0, batch_index=0)
+
+    batch = build_training_batch(
+        sample_batch,
+        NpzFeatureProvider(root, device=torch.device("cuda")),
+    )
+
+    assert batch.features1.device.type == "cuda"
+    assert batch.legal_move_mask.device.type == "cuda"
+    assert batch.sample_weights.device.type == "cuda"
+    assert batch.target_masks.policy_normal.device.type == "cuda"
+    assert batch.policy_normal_target is not None
+    assert isinstance(batch.policy_normal_target, SparseBatchDistribution)
+    assert batch.policy_normal_target.sample_indices.device.type == "cuda"
+    batch.validate()
+
+
+@pytest.mark.cuda
+def test_build_training_batch_with_rust_provider_places_targets_on_device() -> None:
+    if not torch.cuda.is_available():
+        pytest.fail("CUDA-enabled PyTorch is required for this test")
+
+    sample = _make_sample(sample_id="sample-rust-cuda", features_ref=None)
+    sample_batch = TrainingSampleBatch(samples=(sample,), epoch=0, batch_index=0)
+    provider = RustFeatureProvider(device=torch.device("cuda"))
+
+    batch = build_training_batch(sample_batch, provider)
+
+    assert batch.features1.device.type == "cuda"
+    assert batch.legal_move_mask.device.type == "cuda"
+    assert batch.policy_normal_target is not None
+    assert isinstance(batch.policy_normal_target, SparseBatchDistribution)
+    assert batch.policy_normal_target.probs.device.type == "cuda"
     batch.validate()
 
 

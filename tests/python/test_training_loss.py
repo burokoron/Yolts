@@ -13,11 +13,19 @@ from tamanobori.data import (
     TrainingSample,
 )
 from tamanobori.network.output import NetworkOutput
+from tamanobori.training import training_batch_from_samples_and_features
 from tamanobori.training.loss import (
     TrainingLossConfig,
     compute_training_loss,
 )
-from tamanobori.versions import FEATURE_VERSION, MOVE_LABEL_SIZE, MOVE_LABEL_VERSION
+from tamanobori.versions import (
+    BOARD_SIZE,
+    FEATURE_VERSION,
+    FEATURES1_NUM,
+    FEATURES2_NUM,
+    MOVE_LABEL_SIZE,
+    MOVE_LABEL_VERSION,
+)
 
 
 def _policy_target(
@@ -267,6 +275,29 @@ def _expected_breakdown(
     }
 
 
+def _training_batch_from_samples(
+    output: NetworkOutput,
+    samples: list[TrainingSample],
+):
+    batch_size = len(samples)
+    device = output.policy_normal_logits.device
+    features1 = torch.zeros(
+        batch_size,
+        FEATURES1_NUM,
+        BOARD_SIZE,
+        BOARD_SIZE,
+        device=device,
+    )
+    features2 = torch.zeros(
+        batch_size,
+        FEATURES2_NUM,
+        BOARD_SIZE,
+        BOARD_SIZE,
+        device=device,
+    )
+    return training_batch_from_samples_and_features(features1, features2, samples)
+
+
 def test_compute_training_loss_matches_hand_calculated_toy_batch() -> None:
     output, samples = _make_toy_output(batch_size=2)
     config = TrainingLossConfig()
@@ -287,6 +318,31 @@ def test_compute_training_loss_matches_hand_calculated_toy_batch() -> None:
     torch.testing.assert_close(breakdown.outcome, expected["outcome"])
     torch.testing.assert_close(breakdown.moves_left, expected["moves_left"])
     torch.testing.assert_close(breakdown.total, expected["total"])
+
+
+def test_compute_training_loss_with_training_batch_matches_samples_entry() -> None:
+    output, samples = _make_toy_output(batch_size=2)
+    config = TrainingLossConfig()
+    batch = _training_batch_from_samples(output, samples)
+
+    samples_breakdown = compute_training_loss(output, samples, config)
+    batch_breakdown = compute_training_loss(output, batch, config)
+
+    for field_name in (
+        "total",
+        "policy_normal",
+        "policy_style",
+        "q_normal_result",
+        "q_nyugyoku",
+        "outcome",
+        "moves_left",
+    ):
+        samples_value = getattr(samples_breakdown, field_name)
+        batch_value = getattr(batch_breakdown, field_name)
+        if samples_value is None:
+            assert batch_value is None
+        else:
+            torch.testing.assert_close(samples_value, batch_value)
 
 
 def test_policy_loss_masks_illegal_moves() -> None:

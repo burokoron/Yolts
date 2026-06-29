@@ -15,11 +15,14 @@ from tamanobori.data import (
 from tamanobori.network import BakuretsuTamanoboriNetwork, NetworkConfig
 from tamanobori.network.output import NetworkOutput
 from tamanobori.training import (
-    TrainingBatch,
     TrainingLossConfig,
     TrainingStepConfig,
     train_one_batch,
     train_one_step,
+)
+from tamanobori.training.batch import (
+    TrainingBatch,
+    training_batch_from_samples_and_features,
 )
 from tamanobori.training.loss import TrainingLossBreakdown
 from tamanobori.versions import (
@@ -138,11 +141,7 @@ def _make_batch(
     features2: torch.Tensor,
     samples: list[TrainingSample],
 ) -> TrainingBatch:
-    return TrainingBatch(
-        features1=features1,
-        features2=features2,
-        samples=tuple(samples),
-    )
+    return training_batch_from_samples_and_features(features1, features2, samples)
 
 
 def test_train_one_step_updates_parameters_and_returns_finite_metrics() -> None:
@@ -253,7 +252,7 @@ def test_train_one_step_rejects_non_finite_loss(
 
     def fake_compute_training_loss(
         _output: NetworkOutput,
-        _samples: list[TrainingSample],
+        _batch: TrainingBatch | list[TrainingSample],
         _config: TrainingLossConfig | None = None,
     ) -> TrainingLossBreakdown:
         return _nan_loss_breakdown()

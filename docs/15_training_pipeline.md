@@ -746,7 +746,7 @@ DatasetSampler
 
 `TrainingSampleBatch.batch_index` は epoch 内で 0 から始まる。optimizer step などの global index は呼び出し側が `epoch * batches_per_epoch + batch_index` などで組み立てる。trainer 接続コミットで global step の責務を明記してもよい。
 
-v0 はまだ source/mode/outcome weighting、同一 game 抑制、trainer epoch loop 接続ではない。tensorized target は後続コミットで扱う。SFEN からの training-time feature encode は PyO3/maturin 正本で接続済みである。
+v0 はまだ source/mode/outcome weighting、同一 game 抑制、trainer epoch loop 接続ではない。tensorized target は `build_training_batch` で構築し、`TrainingBatch.validate()` と `compute_training_loss(output, batch, config)` で使用する。SFEN からの training-time feature encode は PyO3/maturin 正本で接続済みである。
 
 **Precomputed feature tensor loader / TrainingBatch builder**
 
@@ -759,7 +759,7 @@ build_training_batch
 tamanobori._rust.encode_input_features
 ```
 
-`FeatureTensorProvider` は sample-aware 契約とし、`load_for_sample(sample)` で `EncodedFeaturePair` を返す。`build_training_batch(sample_batch, feature_provider)` は各 sample に対して `load_for_sample` を呼び、順序を保ったまま feature を stack して `TrainingBatch` を構築する。生成後は `TrainingBatch.validate()` を通す。
+`FeatureTensorProvider` は sample-aware 契約とし、`load_for_sample(sample)` で `EncodedFeaturePair` を返す。`build_training_batch(sample_batch, feature_provider)` は各 sample に対して `load_for_sample` を呼び、順序を保ったまま feature を stack し、同じ device 上で `legal_move_mask`、sparse/dense target tensor、`sample_weights`、`target_loss_weights`、`target_masks` を構築して `TrainingBatch` を返す。生成後は `TrainingBatch.validate()` を通す。
 
 `NpzFeatureProvider(root, dtype=torch.float32, device=None)` は、`features_ref` を provider `root` からの相対 path として `.npz` feature artifact を読む。`load_for_sample(sample)` は従来の `load(features_ref, expected_feature_version=sample.feature_version)` 経路を使う。`features_ref is None`、absolute path、`..` を含む parent traversal、artifact 不整合、version mismatch は `ValueError` にする。artifact は `features1`、`features2`、`feature_version`、`encoder_config_id` を必須 key とし、`features1` は `[62, 9, 9]`、`features2` は `[119, 9, 9]` を要求する。bool / numeric array は指定 `dtype` の floating tensor へ変換し、NaN / inf を拒否する。artifact の `feature_version` は `TrainingSample.feature_version` と一致必須、`encoder_config_id` は v0 では non-empty のみ検査する。
 
@@ -972,7 +972,7 @@ rule_version
 
 ### 7.3 TrainingBatch
 
-現実装 v0 では、tensorized target ではなく `TrainingSample` を束ねた encoded batch 境界として `tamanobori.training.TrainingBatch` を公開する。`features1` / `features2` と `samples` の基本契約は `TrainingBatch.validate()` で検査し、`train_one_batch` が既存の `train_one_step` に委譲する。v0 の `validate()` は shape・finite・floating-point dtype・`features1` / `features2` の device 一致を見る。`train_one_batch` はさらに feature tensor と network parameter の device 一致も検査する。検証に失敗した場合は `ValueError` を返し、optimizer step は行わない。以下の tensorized target / target mask 類は、loss 入力を `TrainingSample` から batch tensor へ移す別コミットで扱う。
+現実装 v0 では、`tamanobori.training.TrainingBatch` を encoded feature と tensorized target の batch 境界として公開する。`features1` / `features2`、`samples`、`legal_move_mask`、各 head の sparse/dense target、`sample_weights`、`target_loss_weights`、`target_masks` を保持する。`TrainingBatch.validate()` は feature shape・finite・floating-point dtype・device 一致に加え、legal mask 非空、target move の合法性、policy 確率和、q 値範囲、outcome 範囲、moves_left 非負、mask と target None の整合を検査する。`compute_training_loss(output, batch, config)` が正本であり、`compute_training_loss(output, samples, config)` は互換入口として残す。互換入口は `BatchTargetFields` のみを組み立てて loss 計算に渡し、ダミー feature を持たない。`train_one_batch` は `batch.validate()` 後に `compute_training_loss(output, batch, loss_config)` を呼ぶ。`train_one_step` は既存テスト互換のため残し、内部で一時 `TrainingBatch` を組み立てて同じ経路に乗せる。`train_one_batch` はさらに feature tensor と network parameter の device 一致も検査する。検証に失敗した場合は `ValueError` を返し、optimizer step は行わない。loss 本体は v0 では tensorized target を per-sample Python loop で消費する。GPU 上の vectorize は後続コミットで扱う。epoch loop 接続、quarantine log 出力、source/mode weighting は後続コミットで扱う。
 
 trainer に渡す batch は以下の構造体相当とする。
 
@@ -981,6 +981,7 @@ trainer に渡す batch は以下の構造体相当とする。
 class TrainingBatch:
     features1: torch.Tensor                 # [B, FEATURES1_NUM, 9, 9]
     features2: torch.Tensor                 # [B, FEATURES2_NUM, 9, 9]
+    samples: tuple[TrainingSample, ...]
     legal_move_mask: torch.Tensor           # [B, MOVE_LABEL_SIZE]
 
     policy_normal_target: SparseBatchDistribution | None
@@ -991,13 +992,8 @@ class TrainingBatch:
     moves_left_target: torch.Tensor | None
 
     target_masks: TargetMasks
-    sample_weights: torch.Tensor
+    sample_weights: torch.Tensor            # [B]
     target_loss_weights: TargetLossWeightsBatch
-
-    sample_ids: list[str]
-    source: list[str]
-    mode_id: list[str | None]
-    tags: list[list[str]]
 ```
 
 `legal_move_mask` は loss 計算に必須である。
@@ -1039,6 +1035,8 @@ L_total =
 ```
 
 各 head の loss は、target が存在する sample だけで計算する。
+
+v0 の `compute_training_loss` は `BatchTargetFields` を入力に取るが、各 head はまだ per-sample Python loop で sparse/dense target を参照する。tensorized target の GPU vectorize は後続コミットで扱う。
 
 `sample_weight`、`target_loss_weight`、mode weight、source weight は、head loss の平均時に反映する。
 

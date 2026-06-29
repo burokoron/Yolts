@@ -1,4 +1,14 @@
-from tamanobori.training.batch import TrainingBatch
+from tamanobori.training.batch import (
+    BatchTargetFields,
+    SparseBatchDistribution,
+    SparseBatchValues,
+    TargetLossWeightsBatch,
+    TargetMasks,
+    TrainingBatch,
+    build_batch_targets_from_samples,
+    training_batch_from_features_and_targets,
+    training_batch_from_samples_and_features,
+)
 from tamanobori.training.batch_builder import (
     EncodedFeaturePair,
     FeatureTensorProvider,
@@ -32,7 +42,15 @@ __all__ = [
     "LoadedNetworkCheckpoint",
     "NpzFeatureProvider",
     "RustFeatureProvider",
+    "BatchTargetFields",
+    "SparseBatchDistribution",
+    "SparseBatchValues",
+    "TargetLossWeightsBatch",
+    "TargetMasks",
     "TrainingBatch",
+    "build_batch_targets_from_samples",
+    "training_batch_from_features_and_targets",
+    "training_batch_from_samples_and_features",
     "build_training_batch",
     "TrainingLossBreakdown",
     "TrainingLossConfig",

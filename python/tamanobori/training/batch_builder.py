@@ -9,7 +9,11 @@ import torch
 
 from tamanobori.data import TrainingSample
 from tamanobori.data.dataset_sampler import TrainingSampleBatch
-from tamanobori.training.batch import TrainingBatch
+from tamanobori.training.batch import (
+    TrainingBatch,
+    build_batch_targets_from_samples,
+    training_batch_from_features_and_targets,
+)
 from tamanobori.versions import BOARD_SIZE, FEATURES1_NUM, FEATURES2_NUM
 
 _REQUIRED_NPZ_KEYS = (
@@ -139,10 +143,15 @@ def build_training_batch(
 
     features1 = torch.stack([pair.features1 for pair in feature_pairs], dim=0)
     features2 = torch.stack([pair.features2 for pair in feature_pairs], dim=0)
-    batch = TrainingBatch(
-        features1=features1,
-        features2=features2,
-        samples=sample_batch.samples,
+    targets = build_batch_targets_from_samples(
+        sample_batch.samples,
+        device=features1.device,
+    )
+    batch = training_batch_from_features_and_targets(
+        features1,
+        features2,
+        sample_batch.samples,
+        targets,
     )
     batch.validate()
     return batch
