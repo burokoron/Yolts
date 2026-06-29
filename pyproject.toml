@@ -1,3 +1,7 @@
+[build-system]
+requires = ["maturin>=1.0,<2.0"]
+build-backend = "maturin"
+
 [project]
 name = "tamanobori"
 version = "0.0.0"
@@ -20,13 +24,19 @@ cuda = [
 
 [dependency-groups]
 dev = [
+    "maturin>=1.0,<2.0",
     "pytest>=8.0",
     "ruff>=0.14.0",
     "ty>=0.0.1a21",
 ]
 
+[tool.maturin]
+manifest-path = "crates/tamanobori-python/Cargo.toml"
+python-source = "python"
+module-name = "tamanobori._rust"
+bindings = "pyo3"
+
 [tool.uv]
-package = false
 conflicts = [
     [
         { extra = "cpu" },

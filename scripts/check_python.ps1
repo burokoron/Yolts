@@ -25,6 +25,15 @@ if ($CpuOnly) {
 Invoke-Checked { uv run --extra $pythonExtra ruff format --check python tests/python }
 Invoke-Checked { uv run --extra $pythonExtra ruff check python tests/python }
 Invoke-Checked { uv run --extra $pythonExtra ty check python tests/python }
+$previousCondaPrefix = $env:CONDA_PREFIX
+try {
+  Remove-Item Env:\CONDA_PREFIX -ErrorAction SilentlyContinue
+  Invoke-Checked { uv run --extra $pythonExtra maturin develop }
+} finally {
+  if ($null -ne $previousCondaPrefix) {
+    $env:CONDA_PREFIX = $previousCondaPrefix
+  }
+}
 Invoke-Checked { uv run --extra $pythonExtra pytest -m "not cuda" --basetemp $pytestBaseTemp }
 
 if (-not $CpuOnly) {

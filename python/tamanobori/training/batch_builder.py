@@ -7,6 +7,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 import torch
 
+from tamanobori.data import TrainingSample
 from tamanobori.data.dataset_sampler import TrainingSampleBatch
 from tamanobori.training.batch import TrainingBatch
 from tamanobori.versions import BOARD_SIZE, FEATURES1_NUM, FEATURES2_NUM
@@ -29,12 +30,7 @@ class EncodedFeaturePair:
 
 @runtime_checkable
 class FeatureTensorProvider(Protocol):
-    def load(
-        self,
-        features_ref: str,
-        *,
-        expected_feature_version: str,
-    ) -> EncodedFeaturePair: ...
+    def load_for_sample(self, sample: TrainingSample) -> EncodedFeaturePair: ...
 
 
 class NpzFeatureProvider:
@@ -52,6 +48,18 @@ class NpzFeatureProvider:
         self._root = root_path
         self._dtype = dtype
         self._device = _resolve_device(device)
+
+    def load_for_sample(self, sample: TrainingSample) -> EncodedFeaturePair:
+        if sample.features_ref is None:
+            msg = (
+                f"sample {sample.sample_id!r} has features_ref=None; "
+                "precomputed features are required"
+            )
+            raise ValueError(msg)
+        return self.load(
+            sample.features_ref,
+            expected_feature_version=sample.feature_version,
+        )
 
     def load(
         self,
@@ -75,6 +83,48 @@ class NpzFeatureProvider:
             )
 
 
+class RustFeatureProvider:
+    def __init__(
+        self,
+        *,
+        dtype: torch.dtype = torch.float32,
+        device: torch.device | str | None = None,
+    ) -> None:
+        self._dtype = dtype
+        self._device = _resolve_device(device)
+
+    def load_for_sample(self, sample: TrainingSample) -> EncodedFeaturePair:
+        from tamanobori import _rust
+
+        feature_version, features1_flat, features2_flat = _rust.encode_input_features(
+            sample.sfen
+        )
+        if feature_version != sample.feature_version:
+            msg = (
+                f"feature_version mismatch for sample {sample.sample_id!r}: "
+                f"expected {sample.feature_version!r}, got {feature_version!r}"
+            )
+            raise ValueError(msg)
+
+        features1 = _bool_flat_to_tensor(
+            features1_flat,
+            expected_shape=_EXPECTED_FEATURES1_SHAPE,
+            field_name="features1",
+            sample_id=sample.sample_id,
+            dtype=self._dtype,
+            device=self._device,
+        )
+        features2 = _bool_flat_to_tensor(
+            features2_flat,
+            expected_shape=_EXPECTED_FEATURES2_SHAPE,
+            field_name="features2",
+            sample_id=sample.sample_id,
+            dtype=self._dtype,
+            device=self._device,
+        )
+        return EncodedFeaturePair(features1=features1, features2=features2)
+
+
 def build_training_batch(
     sample_batch: TrainingSampleBatch,
     feature_provider: FeatureTensorProvider,
@@ -85,19 +135,7 @@ def build_training_batch(
 
     feature_pairs: list[EncodedFeaturePair] = []
     for sample in sample_batch.samples:
-        if sample.features_ref is None:
-            msg = (
-                f"sample {sample.sample_id!r} has features_ref=None; "
-                "precomputed features are required"
-            )
-            raise ValueError(msg)
-
-        feature_pairs.append(
-            feature_provider.load(
-                sample.features_ref,
-                expected_feature_version=sample.feature_version,
-            )
-        )
+        feature_pairs.append(feature_provider.load_for_sample(sample))
 
     features1 = torch.stack([pair.features1 for pair in feature_pairs], dim=0)
     features2 = torch.stack([pair.features2 for pair in feature_pairs], dim=0)
@@ -238,6 +276,30 @@ def _read_non_empty_string(
         raise ValueError(msg)
 
     return text
+
+
+def _bool_flat_to_tensor(
+    flat: list[bool],
+    *,
+    expected_shape: tuple[int, int, int],
+    field_name: str,
+    sample_id: str,
+    dtype: torch.dtype,
+    device: torch.device | None,
+) -> torch.Tensor:
+    expected_size = expected_shape[0] * expected_shape[1] * expected_shape[2]
+    if len(flat) != expected_size:
+        msg = (
+            f"{field_name} for sample {sample_id!r} must have length {expected_size}, "
+            f"got {len(flat)}"
+        )
+        raise ValueError(msg)
+
+    array = np.asarray(flat, dtype=np.float32).reshape(expected_shape)
+    tensor = torch.from_numpy(array).to(dtype=dtype)
+    if device is not None:
+        tensor = tensor.to(device=device)
+    return tensor
 
 
 def _feature_array_to_tensor(

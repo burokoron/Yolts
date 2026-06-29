@@ -746,7 +746,7 @@ DatasetSampler
 
 `TrainingSampleBatch.batch_index` は epoch 内で 0 から始まる。optimizer step などの global index は呼び出し側が `epoch * batches_per_epoch + batch_index` などで組み立てる。trainer 接続コミットで global step の責務を明記してもよい。
 
-v0 はまだ source/mode/outcome weighting、同一 game 抑制、SFEN からの training-time feature encode、trainer epoch loop 接続ではない。tensorized target は後続コミットで扱う。
+v0 はまだ source/mode/outcome weighting、同一 game 抑制、trainer epoch loop 接続ではない。tensorized target は後続コミットで扱う。SFEN からの training-time feature encode は PyO3/maturin 正本で接続済みである。
 
 **Precomputed feature tensor loader / TrainingBatch builder**
 
@@ -754,12 +754,20 @@ v0 はまだ source/mode/outcome weighting、同一 game 抑制、SFEN からの
 EncodedFeaturePair
 FeatureTensorProvider
 NpzFeatureProvider
+RustFeatureProvider
 build_training_batch
+tamanobori._rust.encode_input_features
 ```
 
-`NpzFeatureProvider(root, dtype=torch.float32, device=None)` は、`features_ref` を provider `root` からの相対 path として `.npz` feature artifact を読む。absolute path と `..` を含む parent traversal は `ValueError` にする。artifact は `features1`、`features2`、`feature_version`、`encoder_config_id` を必須 key とし、`features1` は `[62, 9, 9]`、`features2` は `[119, 9, 9]` を要求する。bool / numeric array は指定 `dtype` の floating tensor へ変換し、NaN / inf を拒否する。artifact の `feature_version` は `TrainingSample.feature_version` と一致必須、`encoder_config_id` は v0 では non-empty のみ検査する。
+`FeatureTensorProvider` は sample-aware 契約とし、`load_for_sample(sample)` で `EncodedFeaturePair` を返す。`build_training_batch(sample_batch, feature_provider)` は各 sample に対して `load_for_sample` を呼び、順序を保ったまま feature を stack して `TrainingBatch` を構築する。生成後は `TrainingBatch.validate()` を通す。
 
-`build_training_batch(sample_batch, feature_provider)` は `TrainingSampleBatch.samples` の順序を保ったまま feature を stack し、既存の `TrainingBatch` を構築する。`features_ref is None`、path 検証失敗、artifact 不整合、version mismatch は `ValueError` にする。生成後は `TrainingBatch.validate()` を通す。v0 は precomputed tensor path のみを扱い、Rust `encode_input_features` binding は次コミットで接続する。
+`NpzFeatureProvider(root, dtype=torch.float32, device=None)` は、`features_ref` を provider `root` からの相対 path として `.npz` feature artifact を読む。`load_for_sample(sample)` は従来の `load(features_ref, expected_feature_version=sample.feature_version)` 経路を使う。`features_ref is None`、absolute path、`..` を含む parent traversal、artifact 不整合、version mismatch は `ValueError` にする。artifact は `features1`、`features2`、`feature_version`、`encoder_config_id` を必須 key とし、`features1` は `[62, 9, 9]`、`features2` は `[119, 9, 9]` を要求する。bool / numeric array は指定 `dtype` の floating tensor へ変換し、NaN / inf を拒否する。artifact の `feature_version` は `TrainingSample.feature_version` と一致必須、`encoder_config_id` は v0 では non-empty のみ検査する。
+
+Rust/Python feature encoder 連携の正本は PyO3/maturin である。`crates/tamanobori-python` が `tamanobori._rust` を公開し、`encode_input_features(sfen: str) -> tuple[str, list[bool], list[bool]]` を提供する。戻り値は `feature_version`、flattened `features1`（長さ `62*81`）、flattened `features2`（長さ `119*81`）である。SFEN parse error は Python `ValueError` に変換する。subprocess CLI は作らない。
+
+`RustFeatureProvider(dtype=torch.float32, device=None)` は `sample.sfen` を `tamanobori._rust.encode_input_features` に渡し、戻り値を `[62, 9, 9]` / `[119, 9, 9]` に reshape して floating tensor へ変換する。`dtype` / `device` の扱いは `NpzFeatureProvider` と同じである。feature version mismatch、長さ不一致、reshape 不一致は `ValueError` にする。`features_ref is None` の sample でも batch 構築できる。
+
+v0 の PyO3 戻り値は `list[bool]` であり、大きい batch では Python オブジェクト変換コストが支配的になりうる。trainer epoch loop 接続前に、`PyBytes` / `np.frombuffer` 経路への切替を follow-up として扱う。
 
 ### 5.3 dataset split
 

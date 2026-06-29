@@ -27,9 +27,12 @@ Rust:
 
 Python:
   network、dataset、training、checkpoint、evaluation、実験管理
+
+Rust/Python feature encoder 連携:
+  PyO3/maturin 正本 (`tamanobori._rust.encode_input_features`)
 ```
 
-Rust と Python の境界では、version、schema、artifact を明示する。
+Rust と Python の境界では、version、schema、artifact を明示する。training-time feature encode は subprocess CLI ではなく PyO3 extension を正本とする。
 
 ---
 
@@ -49,6 +52,9 @@ crates/tamanobori-engine:
 
 crates/tamanobori-tools:
   fixture 生成、schema 検証、評価補助 CLI
+
+crates/tamanobori-python:
+  PyO3 extension (`tamanobori._rust`)、training-time feature encode
 ```
 
 標準チェックは以下である。
@@ -58,6 +64,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+`crates/tamanobori-python` の PyO3 build は Python interpreter を要求する。`.\scripts\check_rust.cmd` は `uv python find 3.11` から `PYO3_PYTHON` を設定してから上記を実行する。
 
 まとめて実行する場合は以下を使う。
 
@@ -81,9 +89,12 @@ Python は `uv` で管理する。
 uv run --extra cpu ruff format --check python tests/python
 uv run --extra cpu ruff check python tests/python
 uv run --extra cpu ty check python tests/python
+uv run --extra cpu maturin develop
 uv run --extra cpu pytest -m "not cuda"
 uv run --extra cuda pytest -m cuda
 ```
+
+`maturin develop` は `crates/tamanobori-python` をビルドし、editable install で `tamanobori._rust` を Python から import 可能にする。初回セットアップでも同じコマンドを使う。
 
 まとめて実行する場合は以下を使う。
 

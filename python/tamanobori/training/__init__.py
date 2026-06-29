@@ -3,6 +3,7 @@ from tamanobori.training.batch_builder import (
     EncodedFeaturePair,
     FeatureTensorProvider,
     NpzFeatureProvider,
+    RustFeatureProvider,
     build_training_batch,
 )
 from tamanobori.training.checkpoint import (
@@ -30,6 +31,7 @@ __all__ = [
     "FeatureTensorProvider",
     "LoadedNetworkCheckpoint",
     "NpzFeatureProvider",
+    "RustFeatureProvider",
     "TrainingBatch",
     "build_training_batch",
     "TrainingLossBreakdown",

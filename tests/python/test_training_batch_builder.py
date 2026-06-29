@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import torch
 
+from tamanobori import _rust
 from tamanobori.data import (
     DatasetSampler,
     DatasetSamplerConfig,
@@ -16,6 +17,7 @@ from tamanobori.data import (
 )
 from tamanobori.training import (
     NpzFeatureProvider,
+    RustFeatureProvider,
     TrainingBatch,
     build_training_batch,
 )
@@ -29,6 +31,9 @@ from tamanobori.versions import (
 )
 
 _ENCODER_CONFIG_ID = "encoder-config-v0"
+_STARTPOS_SFEN = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1"
+_EXPECTED_FEATURES1_SHAPE_FOR_TEST = (FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE)
+_EXPECTED_FEATURES2_SHAPE_FOR_TEST = (FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE)
 
 
 def _policy_target(
@@ -317,6 +322,127 @@ def test_npz_feature_provider_rejects_unsupported_feature_dtype(
 
     with pytest.raises(ValueError, match="features1.*bool or numeric"):
         provider.load(features_ref, expected_feature_version=FEATURE_VERSION)
+
+
+def test_rust_encode_input_features_returns_expected_shape() -> None:
+    feature_version, features1, features2 = _rust.encode_input_features(_STARTPOS_SFEN)
+
+    assert feature_version == FEATURE_VERSION
+    assert len(features1) == FEATURES1_NUM * BOARD_SIZE * BOARD_SIZE
+    assert len(features2) == FEATURES2_NUM * BOARD_SIZE * BOARD_SIZE
+    assert all(isinstance(value, bool) for value in features1[:8])
+    assert all(isinstance(value, bool) for value in features2[:8])
+
+    features1_planes = np.asarray(features1, dtype=np.bool_).reshape(
+        FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE
+    )
+    # crates/tamanobori-core/src/tests/piece_features.rs の初期局面検査と揃える。
+    own_pawn_plane = 0
+    opponent_pawn_plane = 31
+    assert features1_planes[own_pawn_plane, 6, 6]
+    assert features1_planes[opponent_pawn_plane, 2, 2]
+    assert not features1_planes[own_pawn_plane, 2, 2]
+
+
+def test_rust_encode_input_features_rejects_invalid_sfen() -> None:
+    with pytest.raises(ValueError, match="invalid SFEN"):
+        _rust.encode_input_features("not-a-sfen")
+
+
+def test_build_training_batch_with_rust_feature_provider() -> None:
+    samples = (
+        _make_sample(sample_id="sample-a", features_ref=None),
+        _make_sample(sample_id="sample-b", features_ref=None),
+    )
+    sample_batch = TrainingSampleBatch(samples=samples, epoch=0, batch_index=0)
+    provider = RustFeatureProvider()
+
+    batch = build_training_batch(sample_batch, provider)
+
+    assert [sample.sample_id for sample in batch.samples] == ["sample-a", "sample-b"]
+    assert batch.features1.shape == (2, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE)
+    assert batch.features2.shape == (2, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE)
+    assert batch.features1.dtype == torch.float32
+    assert batch.features2.dtype == torch.float32
+    batch.validate()
+
+
+def test_rust_feature_provider_honors_dtype_and_device() -> None:
+    sample = _make_sample(sample_id="sample-device", features_ref=None)
+    sample_batch = TrainingSampleBatch(samples=(sample,), epoch=0, batch_index=0)
+    provider = RustFeatureProvider(dtype=torch.float64, device=torch.device("cpu"))
+
+    batch = build_training_batch(sample_batch, provider)
+
+    assert batch.features1.dtype == torch.float64
+    assert batch.features2.dtype == torch.float64
+    assert batch.features1.device.type == "cpu"
+    assert batch.features2.device.type == "cpu"
+    batch.validate()
+
+
+def test_rust_feature_provider_rejects_feature_version_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sample = _make_sample(sample_id="sample-version", features_ref=None)
+
+    def _wrong_version(_sfen: str) -> tuple[str, list[bool], list[bool]]:
+        return (
+            "feature_v0_other",
+            [False] * (FEATURES1_NUM * BOARD_SIZE * BOARD_SIZE),
+            [False] * (FEATURES2_NUM * BOARD_SIZE * BOARD_SIZE),
+        )
+
+    monkeypatch.setattr(_rust, "encode_input_features", _wrong_version)
+    provider = RustFeatureProvider()
+
+    with pytest.raises(ValueError, match="feature_version mismatch"):
+        provider.load_for_sample(sample)
+
+
+@pytest.mark.parametrize(
+    ("field_name", "bad_length"),
+    [
+        ("features1", FEATURES1_NUM * BOARD_SIZE * BOARD_SIZE - 1),
+        ("features2", FEATURES2_NUM * BOARD_SIZE * BOARD_SIZE + 1),
+    ],
+)
+def test_rust_feature_provider_rejects_invalid_flat_length(
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    bad_length: int,
+) -> None:
+    sample = _make_sample(sample_id="sample-length", features_ref=None)
+    good_features1 = [False] * (FEATURES1_NUM * BOARD_SIZE * BOARD_SIZE)
+    good_features2 = [False] * (FEATURES2_NUM * BOARD_SIZE * BOARD_SIZE)
+    if field_name == "features1":
+        good_features1 = [False] * bad_length
+    else:
+        good_features2 = [False] * bad_length
+
+    def _bad_lengths(_sfen: str) -> tuple[str, list[bool], list[bool]]:
+        return (FEATURE_VERSION, good_features1, good_features2)
+
+    monkeypatch.setattr(_rust, "encode_input_features", _bad_lengths)
+    provider = RustFeatureProvider()
+
+    with pytest.raises(ValueError, match=f"{field_name}.*length"):
+        provider.load_for_sample(sample)
+
+
+def test_npz_feature_provider_load_for_sample_preserves_load_path(
+    tmp_path: Path,
+) -> None:
+    root = _feature_root(tmp_path)
+    features_ref = "via-sample.npz"
+    _write_feature_npz(root / features_ref)
+    sample = _make_sample(sample_id="sample-npz", features_ref=features_ref)
+    provider = NpzFeatureProvider(root)
+
+    pair = provider.load_for_sample(sample)
+
+    assert pair.features1.shape == _EXPECTED_FEATURES1_SHAPE_FOR_TEST
+    assert pair.features2.shape == _EXPECTED_FEATURES2_SHAPE_FOR_TEST
 
 
 def test_npz_feature_provider_rejects_empty_encoder_config_id(tmp_path: Path) -> None:

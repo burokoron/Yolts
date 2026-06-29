@@ -1,7 +1,7 @@
-# Rust
+# Rust 関連
 /target/
 
-# Python
+# Python 関連
 /.venv/
 /.uv-cache/
 /.tmp/
@@ -12,13 +12,17 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
+python/tamanobori/_rust*.pyd
+python/tamanobori/_rust*.so
+python/tamanobori/tamanobori_rust.pdb
 
-# Local editor and OS noise
+# ローカルエディタとOS由来のノイズ
 .DS_Store
 Thumbs.db
+/terminals/
 
-# Tamanobori generated artifacts.
-# Keep workspace/README.md and workspace/logs/** tracked for human experiment notes.
+# 玉登太郎の生成物。
+# workspace/README.md と workspace/logs/** は人間が読む実験メモとして追跡する。
 /workspace/runs/
 /workspace/datasets/
 /workspace/checkpoints/

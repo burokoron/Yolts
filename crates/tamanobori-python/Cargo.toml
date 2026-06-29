@@ -1,0 +1,17 @@
+[package]
+name = "tamanobori-python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "tamanobori_rust"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.23.5", features = ["extension-module"] }
+tamanobori-core = { path = "../tamanobori-core" }
+
+[lints]
+workspace = true

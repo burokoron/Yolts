@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/tamanobori-core",
+    "crates/tamanobori-python",
     "crates/tamanobori-search",
     "crates/tamanobori-engine",
     "crates/tamanobori-tools",
