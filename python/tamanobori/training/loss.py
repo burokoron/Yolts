@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
+from typing import Literal
 
 import torch
 import torch.nn.functional as F
@@ -213,20 +214,53 @@ def _validate_batch(output: NetworkOutput, samples: Sequence[TrainingSample]) ->
             raise ValueError(msg)
 
 
-def _weighted_mean_loss(
-    terms: list[tuple[torch.Tensor, float]],
+def _weighted_mean_per_sample_losses(
+    per_sample_losses: torch.Tensor,
+    target_mask: torch.Tensor,
+    per_sample_weights: torch.Tensor,
 ) -> torch.Tensor | None:
-    if not terms:
+    valid_mask = target_mask & (per_sample_weights > 0.0)
+    if not valid_mask.any():
         return None
 
-    total_weight = sum(weight for _, weight in terms)
+    valid_weights = per_sample_weights * valid_mask.to(per_sample_weights.dtype)
+    total_weight = valid_weights.sum()
     if total_weight <= 0.0:
         return None
 
-    weighted_sum = terms[0][0] * terms[0][1]
-    for loss, weight in terms[1:]:
-        weighted_sum = weighted_sum + loss * weight
-    return weighted_sum / total_weight
+    return (per_sample_losses * valid_weights).sum() / total_weight
+
+
+def _aggregate_sparse_entry_losses(
+    sample_indices: torch.Tensor,
+    entry_losses: torch.Tensor,
+    *,
+    batch_size: int,
+    reduce: Literal["sum", "mean"],
+) -> torch.Tensor:
+    if reduce == "sum":
+        per_sample_losses = torch.zeros(
+            batch_size,
+            device=entry_losses.device,
+            dtype=entry_losses.dtype,
+        )
+        per_sample_losses.scatter_add_(0, sample_indices, entry_losses)
+        return per_sample_losses
+
+    per_sample_sums = torch.zeros(
+        batch_size,
+        device=entry_losses.device,
+        dtype=entry_losses.dtype,
+    )
+    per_sample_counts = torch.zeros(
+        batch_size,
+        device=entry_losses.device,
+        dtype=entry_losses.dtype,
+    )
+    ones = torch.ones_like(entry_losses)
+    per_sample_sums.scatter_add_(0, sample_indices, entry_losses)
+    per_sample_counts.scatter_add_(0, sample_indices, ones)
+    return per_sample_sums / per_sample_counts.clamp_min(1.0)
 
 
 def _compute_policy_head_loss(
@@ -241,28 +275,22 @@ def _compute_policy_head_loss(
     if config_weight == 0.0 or target is None:
         return None
 
-    terms: list[tuple[torch.Tensor, float]] = []
     batch_size = logits.shape[0]
-    for index in range(batch_size):
-        if not target_mask[index].item():
-            continue
-
-        weight = float(per_sample_weights[index].item())
-        if weight <= 0.0:
-            continue
-
-        entries = target.sample_indices == index
-        moves = target.moves[entries]
-        probs = target.probs[entries]
-
-        masked_logits = logits[index].masked_fill(
-            ~legal_move_mask[index], float("-inf")
-        )
-        log_probs = F.log_softmax(masked_logits, dim=-1)
-        loss = -(probs * log_probs[moves]).sum()
-        terms.append((loss, weight))
-
-    return _weighted_mean_loss(terms)
+    masked_logits = logits.masked_fill(~legal_move_mask, float("-inf"))
+    log_probs = F.log_softmax(masked_logits, dim=-1)
+    gathered_log_probs = log_probs[target.sample_indices, target.moves]
+    entry_losses = -(target.probs * gathered_log_probs)
+    per_sample_losses = _aggregate_sparse_entry_losses(
+        target.sample_indices,
+        entry_losses,
+        batch_size=batch_size,
+        reduce="sum",
+    )
+    return _weighted_mean_per_sample_losses(
+        per_sample_losses,
+        target_mask,
+        per_sample_weights,
+    )
 
 
 def _compute_q_head_loss(
@@ -276,25 +304,20 @@ def _compute_q_head_loss(
     if config_weight == 0.0 or target is None:
         return None
 
-    terms: list[tuple[torch.Tensor, float]] = []
     batch_size = q_raw.shape[0]
-    for index in range(batch_size):
-        if not target_mask[index].item():
-            continue
-
-        weight = float(per_sample_weights[index].item())
-        if weight <= 0.0:
-            continue
-
-        entries = target.sample_indices == index
-        moves = target.moves[entries]
-        values = target.values[entries]
-
-        q_pred = torch.tanh(q_raw[index, moves])
-        loss = F.smooth_l1_loss(q_pred, values)
-        terms.append((loss, weight))
-
-    return _weighted_mean_loss(terms)
+    q_pred = torch.tanh(q_raw[target.sample_indices, target.moves])
+    entry_losses = F.smooth_l1_loss(q_pred, target.values, reduction="none")
+    per_sample_losses = _aggregate_sparse_entry_losses(
+        target.sample_indices,
+        entry_losses,
+        batch_size=batch_size,
+        reduce="mean",
+    )
+    return _weighted_mean_per_sample_losses(
+        per_sample_losses,
+        target_mask,
+        per_sample_weights,
+    )
 
 
 def _compute_outcome_head_loss(
@@ -308,24 +331,12 @@ def _compute_outcome_head_loss(
     if config_weight == 0.0 or outcome_target is None:
         return None
 
-    terms: list[tuple[torch.Tensor, float]] = []
-    batch_size = logits.shape[0]
-    for index in range(batch_size):
-        if not target_mask[index].item():
-            continue
-
-        weight = float(per_sample_weights[index].item())
-        if weight <= 0.0:
-            continue
-
-        target_class = outcome_target[index]
-        loss = F.cross_entropy(
-            logits[index].unsqueeze(0),
-            target_class.unsqueeze(0),
-        )
-        terms.append((loss, weight))
-
-    return _weighted_mean_loss(terms)
+    per_sample_losses = F.cross_entropy(logits, outcome_target, reduction="none")
+    return _weighted_mean_per_sample_losses(
+        per_sample_losses,
+        target_mask,
+        per_sample_weights,
+    )
 
 
 def _compute_moves_left_head_loss(
@@ -339,19 +350,14 @@ def _compute_moves_left_head_loss(
     if config_weight == 0.0 or moves_left_target is None:
         return None
 
-    terms: list[tuple[torch.Tensor, float]] = []
-    batch_size = predictions.shape[0]
-    for index in range(batch_size):
-        if not target_mask[index].item():
-            continue
-
-        weight = float(per_sample_weights[index].item())
-        if weight <= 0.0:
-            continue
-
-        pred = predictions[index].squeeze(-1)
-        target = moves_left_target[index]
-        loss = F.smooth_l1_loss(pred, target)
-        terms.append((loss, weight))
-
-    return _weighted_mean_loss(terms)
+    pred = predictions.squeeze(-1)
+    per_sample_losses = F.smooth_l1_loss(
+        pred,
+        moves_left_target,
+        reduction="none",
+    )
+    return _weighted_mean_per_sample_losses(
+        per_sample_losses,
+        target_mask,
+        per_sample_weights,
+    )

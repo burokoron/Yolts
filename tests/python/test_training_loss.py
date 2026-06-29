@@ -689,6 +689,220 @@ def test_compute_training_loss_rejects_invalid_config() -> None:
         compute_training_loss(output, samples, config)
 
 
+def test_vectorized_loss_mixed_present_and_missing_targets() -> None:
+    legal_moves = (0, MOVE_LABEL_SIZE - 1)
+    batch_size = 4
+    logits = torch.zeros(batch_size, MOVE_LABEL_SIZE)
+    logits[:, 0] = 2.0
+    logits[:, legal_moves[1]] = 1.0
+
+    samples = [
+        _make_sample(
+            sample_id="with-policy",
+            legal_moves=legal_moves,
+            policy_normal_target=_policy_target(legal_moves, (0.6, 0.4)),
+        ),
+        _make_sample(
+            sample_id="without-policy",
+            legal_moves=legal_moves,
+            policy_normal_target=None,
+        ),
+        _make_sample(
+            sample_id="with-q",
+            legal_moves=legal_moves,
+            q_normal_result_target=_q_target((0,), (0.5,)),
+        ),
+        _make_sample(
+            sample_id="without-q",
+            legal_moves=legal_moves,
+            q_normal_result_target=None,
+        ),
+    ]
+    q_raw = torch.zeros(batch_size, MOVE_LABEL_SIZE)
+    q_raw[2, 0] = 0.5
+
+    output = NetworkOutput(
+        policy_normal_logits=logits,
+        policy_style_logits=torch.zeros(batch_size, MOVE_LABEL_SIZE),
+        q_normal_result_raw=q_raw,
+        q_nyugyoku_raw=torch.zeros(batch_size, MOVE_LABEL_SIZE),
+        outcome_cause_logits=torch.zeros(batch_size, 5),
+        moves_left_pred=torch.zeros(batch_size, 1),
+    )
+    config = TrainingLossConfig(
+        policy_style=0.0,
+        q_nyugyoku=0.0,
+        outcome=0.0,
+        moves_left=0.0,
+    )
+
+    breakdown = compute_training_loss(output, samples, config)
+    batch = _training_batch_from_samples(output, samples)
+    batch_breakdown = compute_training_loss(output, batch, config)
+
+    policy_target = samples[0].policy_normal_target
+    q_target = samples[2].q_normal_result_target
+    assert policy_target is not None
+    assert q_target is not None
+    expected_policy = _expected_policy_loss(logits[0], legal_moves, policy_target)
+    expected_q = _expected_q_loss(q_raw[2], q_target)
+
+    assert breakdown.policy_normal is not None
+    assert breakdown.q_normal_result is not None
+    torch.testing.assert_close(breakdown.policy_normal, expected_policy)
+    torch.testing.assert_close(breakdown.q_normal_result, expected_q)
+    torch.testing.assert_close(
+        breakdown.total,
+        config.policy_normal * expected_policy + config.q_normal_result * expected_q,
+    )
+    for field_name in ("total", "policy_normal", "q_normal_result"):
+        torch.testing.assert_close(
+            getattr(breakdown, field_name),
+            getattr(batch_breakdown, field_name),
+        )
+
+
+def test_vectorized_loss_variable_sparse_entry_counts() -> None:
+    legal_moves = (0, MOVE_LABEL_SIZE - 1)
+    batch_size = 3
+    policy_logits = torch.zeros(batch_size, MOVE_LABEL_SIZE)
+    policy_logits[:, 0] = 2.0
+    policy_logits[:, legal_moves[1]] = 1.0
+
+    q_raw = torch.zeros(batch_size, MOVE_LABEL_SIZE)
+    q_raw[0, 0] = 0.5
+    q_raw[0, legal_moves[1]] = -0.25
+    q_raw[1, 0] = 1.0
+    q_raw[2, 0] = -0.5
+    q_raw[2, legal_moves[1]] = 0.25
+
+    samples = [
+        _make_sample(
+            sample_id="two-policy-two-q",
+            legal_moves=legal_moves,
+            policy_normal_target=_policy_target(legal_moves, (0.6, 0.4)),
+            q_normal_result_target=_q_target(legal_moves, (0.5, -0.3)),
+        ),
+        _make_sample(
+            sample_id="one-policy-one-q",
+            legal_moves=legal_moves,
+            policy_normal_target=_policy_target((0,), (1.0,)),
+            q_normal_result_target=_q_target((0,), (0.25,)),
+        ),
+        _make_sample(
+            sample_id="two-policy-two-q-again",
+            legal_moves=legal_moves,
+            policy_normal_target=_policy_target(legal_moves, (0.7, 0.3)),
+            q_normal_result_target=_q_target(legal_moves, (-0.2, 0.4)),
+        ),
+    ]
+    output = NetworkOutput(
+        policy_normal_logits=policy_logits,
+        policy_style_logits=torch.zeros(batch_size, MOVE_LABEL_SIZE),
+        q_normal_result_raw=q_raw,
+        q_nyugyoku_raw=torch.zeros(batch_size, MOVE_LABEL_SIZE),
+        outcome_cause_logits=torch.zeros(batch_size, 5),
+        moves_left_pred=torch.zeros(batch_size, 1),
+    )
+    config = TrainingLossConfig(
+        policy_style=0.0,
+        q_nyugyoku=0.0,
+        outcome=0.0,
+        moves_left=0.0,
+    )
+
+    breakdown = compute_training_loss(output, samples, config)
+    batch = _training_batch_from_samples(output, samples)
+    batch_breakdown = compute_training_loss(output, batch, config)
+
+    policy_losses = []
+    q_losses = []
+    for index, sample in enumerate(samples):
+        policy_target = sample.policy_normal_target
+        q_target = sample.q_normal_result_target
+        assert policy_target is not None
+        assert q_target is not None
+        policy_losses.append(
+            _expected_policy_loss(
+                policy_logits[index],
+                sample.legal_moves,
+                policy_target,
+            )
+        )
+        q_losses.append(_expected_q_loss(q_raw[index], q_target))
+    expected_policy = torch.stack(policy_losses).mean()
+    expected_q = torch.stack(q_losses).mean()
+
+    torch.testing.assert_close(breakdown.policy_normal, expected_policy)
+    torch.testing.assert_close(breakdown.q_normal_result, expected_q)
+    for field_name in ("total", "policy_normal", "q_normal_result"):
+        torch.testing.assert_close(
+            getattr(breakdown, field_name),
+            getattr(batch_breakdown, field_name),
+        )
+
+
+def test_vectorized_loss_excludes_zero_per_head_sample_weights() -> None:
+    legal_moves = (0, MOVE_LABEL_SIZE - 1)
+    target = _policy_target(legal_moves, (0.6, 0.4))
+    logits = torch.zeros(3, MOVE_LABEL_SIZE)
+    logits[:, 0] = 2.0
+    logits[:, legal_moves[1]] = 1.0
+
+    samples = [
+        _make_sample(
+            sample_id="full-weight",
+            legal_moves=legal_moves,
+            policy_normal_target=target,
+            sample_weight=1.0,
+            loss_weights=TargetLossWeights(policy_normal=1.0),
+        ),
+        _make_sample(
+            sample_id="zero-head-weight",
+            legal_moves=legal_moves,
+            policy_normal_target=target,
+            sample_weight=1.0,
+            loss_weights=TargetLossWeights(policy_normal=0.0),
+        ),
+        _make_sample(
+            sample_id="partial-head-weight",
+            legal_moves=legal_moves,
+            policy_normal_target=target,
+            sample_weight=2.0,
+            loss_weights=TargetLossWeights(policy_normal=0.5),
+        ),
+    ]
+    output = NetworkOutput(
+        policy_normal_logits=logits,
+        policy_style_logits=torch.zeros(3, MOVE_LABEL_SIZE),
+        q_normal_result_raw=torch.zeros(3, MOVE_LABEL_SIZE),
+        q_nyugyoku_raw=torch.zeros(3, MOVE_LABEL_SIZE),
+        outcome_cause_logits=torch.zeros(3, 5),
+        moves_left_pred=torch.zeros(3, 1),
+    )
+    config = TrainingLossConfig(
+        policy_style=0.0,
+        q_normal_result=0.0,
+        q_nyugyoku=0.0,
+        outcome=0.0,
+        moves_left=0.0,
+    )
+
+    breakdown = compute_training_loss(output, samples, config)
+    batch = _training_batch_from_samples(output, samples)
+    batch_breakdown = compute_training_loss(output, batch, config)
+
+    per_sample_losses = [
+        _expected_policy_loss(logits[index], legal_moves, target) for index in range(3)
+    ]
+    expected = _weighted_mean(per_sample_losses, [1.0, 0.0, 1.0])
+
+    assert breakdown.policy_normal is not None
+    torch.testing.assert_close(breakdown.policy_normal, expected)
+    torch.testing.assert_close(breakdown.total, expected)
+    torch.testing.assert_close(breakdown.policy_normal, batch_breakdown.policy_normal)
+
+
 def test_compute_training_loss_backward_flows_to_inputs() -> None:
     legal_moves = (0, MOVE_LABEL_SIZE - 1)
     illegal_move = 1
