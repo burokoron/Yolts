@@ -1,18 +1,14 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
 from torch.optim import Optimizer
 
-from tamanobori.data import DatasetSampler, TrainingSample, TrainingSampleBatch
-from tamanobori.training.batch import (
-    TrainingBatch,
-    training_batch_from_samples_and_features,
-)
+from tamanobori.data import DatasetSampler, TrainingSampleBatch
+from tamanobori.training.batch import TrainingBatch
 from tamanobori.training.batch_builder import (
     FeatureTensorProvider,
     build_training_batch,
@@ -92,26 +88,13 @@ def train_one_batch(
     batch: TrainingBatch,
     config: TrainingStepConfig | None = None,
 ) -> TrainingStepResult:
-    """Run a single optimizer step on one validated encoded-feature batch.
+    """Run a single optimizer step on one encoded-feature batch.
 
     Calls ``batch.validate()`` first. On validation failure, raises ``ValueError``
     without running the optimizer step.
     """
     batch.validate()
     _validate_features_network_device(batch.features1, batch.features2, network)
-    return _train_one_batch_impl(network, optimizer, batch, config=config)
-
-
-def train_one_step(
-    network: nn.Module,
-    optimizer: Optimizer,
-    features1: torch.Tensor,
-    features2: torch.Tensor,
-    samples: Sequence[TrainingSample],
-    config: TrainingStepConfig | None = None,
-) -> TrainingStepResult:
-    """Run a single optimizer step on one encoded-feature batch."""
-    batch = training_batch_from_samples_and_features(features1, features2, samples)
     return _train_one_batch_impl(network, optimizer, batch, config=config)
 
 

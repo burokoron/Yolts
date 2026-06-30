@@ -7,7 +7,6 @@ from tamanobori.training.batch import (
     TrainingBatch,
     build_batch_targets_from_samples,
     training_batch_from_features_and_targets,
-    training_batch_from_samples_and_features,
 )
 from tamanobori.training.batch_builder import (
     EncodedFeaturePair,
@@ -40,7 +39,6 @@ from tamanobori.training.trainer import (
     train_one_batch,
     train_one_epoch,
     train_one_sample_batch,
-    train_one_step,
 )
 
 __all__ = [
@@ -59,7 +57,6 @@ __all__ = [
     "TrainingBatch",
     "build_batch_targets_from_samples",
     "training_batch_from_features_and_targets",
-    "training_batch_from_samples_and_features",
     "build_training_batch",
     "TrainingLossBreakdown",
     "TrainingLossConfig",
@@ -77,5 +74,4 @@ __all__ = [
     "train_one_batch",
     "train_one_epoch",
     "train_one_sample_batch",
-    "train_one_step",
 ]

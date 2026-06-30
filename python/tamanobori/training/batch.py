@@ -297,21 +297,6 @@ def build_batch_targets_from_samples(
     )
 
 
-def training_batch_from_samples_and_features(
-    features1: torch.Tensor,
-    features2: torch.Tensor,
-    samples: Sequence[TrainingSample],
-) -> TrainingBatch:
-    device = features1.device
-    targets = build_batch_targets_from_samples(samples, device=device)
-    return training_batch_from_features_and_targets(
-        features1,
-        features2,
-        tuple(samples),
-        targets,
-    )
-
-
 def training_batch_from_features_and_targets(
     features1: torch.Tensor,
     features2: torch.Tensor,

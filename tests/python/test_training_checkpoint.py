@@ -2,12 +2,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
 
 import pytest
 import torch
 
-from tamanobori.data import SparseMoveDistribution, TargetLossWeights, TrainingSample
 from tamanobori.network import BakuretsuTamanoboriNetwork, NetworkConfig
 from tamanobori.training import (
     CheckpointMetadata,
@@ -15,51 +13,22 @@ from tamanobori.training import (
     load_training_checkpoint,
     save_network_checkpoint,
     save_training_checkpoint,
-    train_one_step,
+    train_one_batch,
 )
 from tamanobori.versions import (
-    BOARD_SIZE,
     CHECKPOINT_VERSION,
-    FEATURE_VERSION,
     FEATURES1_NUM,
     FEATURES2_NUM,
     MOVE_LABEL_SIZE,
-    MOVE_LABEL_VERSION,
     NETWORK_OUTPUT_VERSION,
     OUTCOME_CAUSE_ORDER,
 )
-
-
-def _random_features(batch_size: int) -> tuple[torch.Tensor, torch.Tensor]:
-    features1 = torch.randn(batch_size, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE)
-    features2 = torch.randn(batch_size, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE)
-    return features1, features2
-
-
-def _assert_optimizer_state_dicts_equal(
-    actual: dict[str, object],
-    expected: dict[str, object],
-) -> None:
-    assert actual["param_groups"] == expected["param_groups"]
-
-    actual_state_obj = actual["state"]
-    expected_state_obj = expected["state"]
-    assert isinstance(actual_state_obj, dict)
-    assert isinstance(expected_state_obj, dict)
-    actual_state = cast(dict[int, dict[str, Any]], actual_state_obj)
-    expected_state = cast(dict[int, dict[str, Any]], expected_state_obj)
-    assert actual_state.keys() == expected_state.keys()
-
-    for param_id, actual_param_state in actual_state.items():
-        expected_param_state = expected_state[param_id]
-        assert actual_param_state.keys() == expected_param_state.keys()
-        for key, value in actual_param_state.items():
-            expected_value = expected_param_state[key]
-            if isinstance(value, torch.Tensor):
-                assert isinstance(expected_value, torch.Tensor)
-                torch.testing.assert_close(value, expected_value)
-            else:
-                assert value == expected_value
+from training_helpers import (
+    assert_optimizer_state_dicts_equal,
+    make_training_batch,
+    random_features,
+    toy_training_setup,
+)
 
 
 def _make_metadata() -> CheckpointMetadata:
@@ -99,7 +68,7 @@ def test_save_load_network_checkpoint_preserves_outputs(tmp_path: Path) -> None:
     network = BakuretsuTamanoboriNetwork(config)
     network.eval()
     metadata = _make_metadata()
-    features1, features2 = _random_features(batch_size=2)
+    features1, features2 = random_features(batch_size=2)
 
     with torch.no_grad():
         expected = network(features1, features2)
@@ -296,69 +265,13 @@ def test_load_network_checkpoint_rejects_non_tensor_state_dict_value(
         _tamper_and_load(tmp_path, payload, filename="non-tensor-state-dict.pt")
 
 
-def _toy_training_setup() -> tuple[
-    BakuretsuTamanoboriNetwork,
-    torch.optim.SGD,
-    torch.Tensor,
-    torch.Tensor,
-    tuple[TrainingSample, ...],
-]:
-    config = NetworkConfig(
-        features1_num=FEATURES1_NUM,
-        features2_num=FEATURES2_NUM,
-        channels=8,
-        adapter_channels=8,
-        block_schedule=("O",),
-        layers_per_osa_block=1,
-        state_head_channels=4,
-        state_head_hidden_dim=8,
-    )
-    network = BakuretsuTamanoboriNetwork(config)
-    optimizer = torch.optim.SGD(network.parameters(), lr=0.1, momentum=0.9)
-    features1, features2 = _random_features(batch_size=1)
-
-    sample = TrainingSample(
-        sample_id="sample-1",
-        features_ref=None,
-        sfen="lnsgkgsnl/1r5b1/p1pppp1pp/9/9/2P6/PP1PPPPPP/1B5R1/LNSGKGSNL b - 1",
-        side_to_move=0,
-        legal_moves=(0, MOVE_LABEL_SIZE - 1),
-        policy_normal_target=SparseMoveDistribution(
-            moves=(0, MOVE_LABEL_SIZE - 1),
-            probs=(0.6, 0.4),
-        ),
-        policy_style_target=None,
-        q_normal_result_target=None,
-        q_nyugyoku_target=None,
-        outcome_cause_target=None,
-        moves_left_target=None,
-        sample_weight=1.0,
-        loss_weights=TargetLossWeights(),
-        source="selfplay",
-        source_game_id="game-1",
-        source_step_index=0,
-        source_ply=10,
-        absolute_ply=10,
-        terminal_ply=120,
-        model_version="model-v0",
-        feature_version=FEATURE_VERSION,
-        move_label_version=MOVE_LABEL_VERSION,
-        search_config_id="search-v0",
-        mode_id="normal",
-        target_policy_head="normal",
-        start_position_source="initial",
-        tags=("normal_mode",),
-    )
-    return network, optimizer, features1, features2, (sample,)
-
-
 def test_save_load_training_checkpoint_preserves_outputs(tmp_path: Path) -> None:
     config = NetworkConfig.default()
     network = BakuretsuTamanoboriNetwork(config)
     network.eval()
     metadata = _make_metadata()
     optimizer = torch.optim.SGD(network.parameters(), lr=0.01)
-    features1, features2 = _random_features(batch_size=2)
+    features1, features2 = random_features(batch_size=2)
 
     with torch.no_grad():
         expected = network(features1, features2)
@@ -386,9 +299,12 @@ def test_save_load_training_checkpoint_preserves_outputs(tmp_path: Path) -> None
 def test_save_load_training_checkpoint_restores_optimizer_state(
     tmp_path: Path,
 ) -> None:
-    network, optimizer, features1, features2, samples = _toy_training_setup()
-    train_one_step(network, optimizer, features1, features2, samples)
+    network, _, features1, features2, samples = toy_training_setup()
+    optimizer = torch.optim.SGD(network.parameters(), lr=0.1, momentum=0.9)
+    batch = make_training_batch(features1, features2, samples)
+    train_one_batch(network, optimizer, batch)
     expected_state = optimizer.state_dict()
+    assert expected_state["state"], "SGD momentum must populate per-parameter state"
     metadata = _make_metadata()
 
     path = tmp_path / "training.pt"
@@ -398,7 +314,7 @@ def test_save_load_training_checkpoint_restores_optimizer_state(
     fresh_optimizer = torch.optim.SGD(network.parameters(), lr=0.1, momentum=0.9)
     fresh_optimizer.load_state_dict(loaded.optimizer_state_dict)
 
-    _assert_optimizer_state_dicts_equal(
+    assert_optimizer_state_dicts_equal(
         fresh_optimizer.state_dict(),
         expected_state,
     )

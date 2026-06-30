@@ -11,11 +11,9 @@ import torch.nn.functional as F
 from tamanobori.data import TrainingSample
 from tamanobori.network.output import NetworkOutput, NetworkOutputShape
 from tamanobori.training.batch import (
-    BatchTargetFields,
     SparseBatchDistribution,
     SparseBatchValues,
     TrainingBatch,
-    build_batch_targets_from_samples,
 )
 
 
@@ -55,7 +53,7 @@ class TrainingLossBreakdown:
 
 def compute_training_loss(
     output: NetworkOutput,
-    batch: TrainingBatch | Sequence[TrainingSample],
+    batch: TrainingBatch,
     config: TrainingLossConfig | None = None,
 ) -> TrainingLossBreakdown:
     if config is None:
@@ -63,85 +61,58 @@ def compute_training_loss(
 
     config.validate()
 
-    if isinstance(batch, TrainingBatch):
-        samples = batch.samples
-        targets = _targets_from_training_batch(batch)
-    else:
-        samples = tuple(batch)
-        if not samples:
-            msg = "samples must not be empty"
-            raise ValueError(msg)
-        device = output.policy_normal_logits.device
-        targets = build_batch_targets_from_samples(samples, device=device)
-
-    return _compute_training_loss_from_targets(output, samples, targets, config)
+    return _compute_training_loss_from_batch(output, batch, config)
 
 
-def _targets_from_training_batch(batch: TrainingBatch) -> BatchTargetFields:
-    return BatchTargetFields(
-        legal_move_mask=batch.legal_move_mask,
-        policy_normal_target=batch.policy_normal_target,
-        policy_style_target=batch.policy_style_target,
-        q_normal_result_target=batch.q_normal_result_target,
-        q_nyugyoku_target=batch.q_nyugyoku_target,
-        outcome_cause_target=batch.outcome_cause_target,
-        moves_left_target=batch.moves_left_target,
-        sample_weights=batch.sample_weights,
-        target_loss_weights=batch.target_loss_weights,
-        target_masks=batch.target_masks,
-    )
-
-
-def _compute_training_loss_from_targets(
+def _compute_training_loss_from_batch(
     output: NetworkOutput,
-    samples: Sequence[TrainingSample],
-    targets: BatchTargetFields,
+    batch: TrainingBatch,
     config: TrainingLossConfig,
 ) -> TrainingLossBreakdown:
-    _validate_batch(output, samples)
+    _validate_batch(output, batch.samples)
 
     policy_normal = _compute_policy_head_loss(
         output.policy_normal_logits,
-        targets.legal_move_mask,
-        targets.policy_normal_target,
-        targets.target_masks.policy_normal,
-        targets.target_loss_weights.policy_normal,
+        batch.legal_move_mask,
+        batch.policy_normal_target,
+        batch.target_masks.policy_normal,
+        batch.target_loss_weights.policy_normal,
         config_weight=config.policy_normal,
     )
     policy_style = _compute_policy_head_loss(
         output.policy_style_logits,
-        targets.legal_move_mask,
-        targets.policy_style_target,
-        targets.target_masks.policy_style,
-        targets.target_loss_weights.policy_style,
+        batch.legal_move_mask,
+        batch.policy_style_target,
+        batch.target_masks.policy_style,
+        batch.target_loss_weights.policy_style,
         config_weight=config.policy_style,
     )
     q_normal_result = _compute_q_head_loss(
         output.q_normal_result_raw,
-        targets.q_normal_result_target,
-        targets.target_masks.q_normal_result,
-        targets.target_loss_weights.q_normal_result,
+        batch.q_normal_result_target,
+        batch.target_masks.q_normal_result,
+        batch.target_loss_weights.q_normal_result,
         config_weight=config.q_normal_result,
     )
     q_nyugyoku = _compute_q_head_loss(
         output.q_nyugyoku_raw,
-        targets.q_nyugyoku_target,
-        targets.target_masks.q_nyugyoku,
-        targets.target_loss_weights.q_nyugyoku,
+        batch.q_nyugyoku_target,
+        batch.target_masks.q_nyugyoku,
+        batch.target_loss_weights.q_nyugyoku,
         config_weight=config.q_nyugyoku,
     )
     outcome = _compute_outcome_head_loss(
         output.outcome_cause_logits,
-        targets.outcome_cause_target,
-        targets.target_masks.outcome,
-        targets.target_loss_weights.outcome,
+        batch.outcome_cause_target,
+        batch.target_masks.outcome,
+        batch.target_loss_weights.outcome,
         config_weight=config.outcome,
     )
     moves_left = _compute_moves_left_head_loss(
         output.moves_left_pred,
-        targets.moves_left_target,
-        targets.target_masks.moves_left,
-        targets.target_loss_weights.moves_left,
+        batch.moves_left_target,
+        batch.target_masks.moves_left,
+        batch.target_loss_weights.moves_left,
         config_weight=config.moves_left,
     )
 
