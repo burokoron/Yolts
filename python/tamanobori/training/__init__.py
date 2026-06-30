@@ -28,10 +28,13 @@ from tamanobori.training.loss import (
     compute_training_loss,
 )
 from tamanobori.training.trainer import (
+    TrainingEpochResult,
+    TrainingEpochStepResult,
     TrainingStepConfig,
     TrainingStepMetrics,
     TrainingStepResult,
     train_one_batch,
+    train_one_epoch,
     train_one_sample_batch,
     train_one_step,
 )
@@ -55,6 +58,8 @@ __all__ = [
     "build_training_batch",
     "TrainingLossBreakdown",
     "TrainingLossConfig",
+    "TrainingEpochResult",
+    "TrainingEpochStepResult",
     "TrainingStepConfig",
     "TrainingStepMetrics",
     "TrainingStepResult",
@@ -62,6 +67,7 @@ __all__ = [
     "load_network_checkpoint",
     "save_network_checkpoint",
     "train_one_batch",
+    "train_one_epoch",
     "train_one_sample_batch",
     "train_one_step",
 ]

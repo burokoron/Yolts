@@ -8,7 +8,7 @@ import torch
 import torch.nn as nn
 from torch.optim import Optimizer
 
-from tamanobori.data import TrainingSample, TrainingSampleBatch
+from tamanobori.data import DatasetSampler, TrainingSample, TrainingSampleBatch
 from tamanobori.training.batch import (
     TrainingBatch,
     training_batch_from_samples_and_features,
@@ -63,6 +63,25 @@ class TrainingStepResult:
     grad_norm: float
 
 
+@dataclass(frozen=True)
+class TrainingEpochStepResult:
+    epoch: int
+    batch_index: int
+    global_step: int
+    num_samples: int
+    result: TrainingStepResult
+
+
+@dataclass(frozen=True)
+class TrainingEpochResult:
+    epoch: int
+    initial_global_step: int
+    next_global_step: int
+    num_optimizer_steps: int
+    num_samples: int
+    steps: tuple[TrainingEpochStepResult, ...]
+
+
 def train_one_batch(
     network: nn.Module,
     optimizer: Optimizer,
@@ -107,6 +126,64 @@ def train_one_sample_batch(
     """
     batch = build_training_batch(sample_batch, feature_provider)
     return train_one_batch(network, optimizer, batch, config=config)
+
+
+def train_one_epoch(
+    network: nn.Module,
+    optimizer: Optimizer,
+    sampler: DatasetSampler,
+    feature_provider: FeatureTensorProvider,
+    *,
+    epoch: int = 0,
+    initial_global_step: int = 0,
+    config: TrainingStepConfig | None = None,
+) -> TrainingEpochResult:
+    """Run optimizer steps for every batch yielded by ``sampler.iter_epoch``.
+
+    Each batch is delegated to ``train_one_sample_batch``. ``epoch`` validation
+    (for example ``epoch < 0``) is delegated to ``sampler.iter_epoch``.
+    Exceptions from the sampler or from feature encoding, batch validation, or
+    loss computation propagate without rolling back optimizer steps that already
+    succeeded.
+    """
+    if initial_global_step < 0:
+        msg = f"initial_global_step must be non-negative; got {initial_global_step}"
+        raise ValueError(msg)
+
+    steps: list[TrainingEpochStepResult] = []
+    global_step = initial_global_step
+    num_samples = 0
+
+    for sample_batch in sampler.iter_epoch(epoch=epoch):
+        result = train_one_sample_batch(
+            network,
+            optimizer,
+            sample_batch,
+            feature_provider,
+            config=config,
+        )
+        num_batch_samples = len(sample_batch.samples)
+        steps.append(
+            TrainingEpochStepResult(
+                epoch=epoch,
+                batch_index=sample_batch.batch_index,
+                global_step=global_step,
+                num_samples=num_batch_samples,
+                result=result,
+            )
+        )
+        num_samples += num_batch_samples
+        global_step += 1
+
+    num_optimizer_steps = len(steps)
+    return TrainingEpochResult(
+        epoch=epoch,
+        initial_global_step=initial_global_step,
+        next_global_step=initial_global_step + num_optimizer_steps,
+        num_optimizer_steps=num_optimizer_steps,
+        num_samples=num_samples,
+        steps=tuple(steps),
+    )
 
 
 def _train_one_batch_impl(
