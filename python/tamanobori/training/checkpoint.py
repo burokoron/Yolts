@@ -45,6 +45,11 @@ NETWORK_CHECKPOINT_REQUIRED_KEYS = (
     "metadata",
 )
 
+TRAINING_CHECKPOINT_REQUIRED_KEYS = (
+    *NETWORK_CHECKPOINT_REQUIRED_KEYS,
+    "optimizer_state_dict",
+)
+
 
 def _identity(value: object) -> object:
     return value
@@ -91,6 +96,13 @@ class CheckpointMetadata:
 class LoadedNetworkCheckpoint:
     network: BakuretsuTamanoboriNetwork
     metadata: CheckpointMetadata
+
+
+@dataclass(frozen=True)
+class LoadedTrainingCheckpoint:
+    network: BakuretsuTamanoboriNetwork
+    metadata: CheckpointMetadata
+    optimizer_state_dict: dict[str, Any]
 
 
 def _validate_version_field(name: str, actual: object, expected: object) -> None:
@@ -157,10 +169,19 @@ def _build_network_checkpoint_payload(
     }
 
 
-def _validate_required_keys(payload: dict[str, Any]) -> None:
-    missing = [key for key in NETWORK_CHECKPOINT_REQUIRED_KEYS if key not in payload]
+def _validate_required_keys(
+    payload: dict[str, Any],
+    required_keys: tuple[str, ...],
+) -> None:
+    missing = [key for key in required_keys if key not in payload]
     if missing:
         msg = f"missing required checkpoint keys: {', '.join(missing)}"
+        raise ValueError(msg)
+
+
+def _validate_optimizer_step_for_resume(metadata: CheckpointMetadata) -> None:
+    if metadata.optimizer_step < 0:
+        msg = "metadata.optimizer_step must be >= 0"
         raise ValueError(msg)
 
 
@@ -213,30 +234,19 @@ def _validate_state_dict_shapes(
         raise ValueError(msg)
 
 
-def save_network_checkpoint(
-    path: str | Path,
-    network: BakuretsuTamanoboriNetwork,
-    metadata: CheckpointMetadata,
-) -> None:
-    _validate_metadata_versions(metadata)
-    _validate_network_config_contract(network.config)
-    payload = _build_network_checkpoint_payload(network, metadata)
-    torch.save(payload, path)
-
-
-def load_network_checkpoint(
+def _load_checkpoint_payload(
     path: str | Path,
     *,
     map_location: str | torch.device | None = None,
-) -> LoadedNetworkCheckpoint:
+) -> dict[str, Any]:
     payload = torch.load(path, map_location=map_location, weights_only=False)
     if not isinstance(payload, dict):
         msg = "checkpoint payload must be a mapping"
         raise ValueError(msg)
+    return payload
 
-    _validate_required_keys(payload)
-    _validate_payload_compatibility(payload)
 
+def _restore_network_from_payload(payload: dict[str, Any]) -> LoadedNetworkCheckpoint:
     network_config = payload["network_config"]
     if not isinstance(network_config, NetworkConfig):
         msg = "checkpoint network_config must be NetworkConfig"
@@ -260,3 +270,63 @@ def load_network_checkpoint(
     network.load_state_dict(state_dict)
 
     return LoadedNetworkCheckpoint(network=network, metadata=metadata)
+
+
+def save_network_checkpoint(
+    path: str | Path,
+    network: BakuretsuTamanoboriNetwork,
+    metadata: CheckpointMetadata,
+) -> None:
+    _validate_metadata_versions(metadata)
+    _validate_network_config_contract(network.config)
+    payload = _build_network_checkpoint_payload(network, metadata)
+    torch.save(payload, path)
+
+
+def load_network_checkpoint(
+    path: str | Path,
+    *,
+    map_location: str | torch.device | None = None,
+) -> LoadedNetworkCheckpoint:
+    payload = _load_checkpoint_payload(path, map_location=map_location)
+    _validate_required_keys(payload, NETWORK_CHECKPOINT_REQUIRED_KEYS)
+    _validate_payload_compatibility(payload)
+    return _restore_network_from_payload(payload)
+
+
+def save_training_checkpoint(
+    path: str | Path,
+    network: BakuretsuTamanoboriNetwork,
+    optimizer: torch.optim.Optimizer,
+    metadata: CheckpointMetadata,
+) -> None:
+    _validate_metadata_versions(metadata)
+    _validate_network_config_contract(network.config)
+    _validate_optimizer_step_for_resume(metadata)
+    payload = _build_network_checkpoint_payload(network, metadata)
+    payload["optimizer_state_dict"] = optimizer.state_dict()
+    torch.save(payload, path)
+
+
+def load_training_checkpoint(
+    path: str | Path,
+    *,
+    map_location: str | torch.device | None = None,
+) -> LoadedTrainingCheckpoint:
+    payload = _load_checkpoint_payload(path, map_location=map_location)
+    _validate_required_keys(payload, TRAINING_CHECKPOINT_REQUIRED_KEYS)
+    _validate_payload_compatibility(payload)
+
+    loaded = _restore_network_from_payload(payload)
+    _validate_optimizer_step_for_resume(loaded.metadata)
+
+    optimizer_state_dict = payload["optimizer_state_dict"]
+    if not isinstance(optimizer_state_dict, dict):
+        msg = "checkpoint optimizer_state_dict must be a mapping"
+        raise ValueError(msg)
+
+    return LoadedTrainingCheckpoint(
+        network=loaded.network,
+        metadata=loaded.metadata,
+        optimizer_state_dict=optimizer_state_dict,
+    )

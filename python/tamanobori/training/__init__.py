@@ -19,8 +19,11 @@ from tamanobori.training.batch_builder import (
 from tamanobori.training.checkpoint import (
     CheckpointMetadata,
     LoadedNetworkCheckpoint,
+    LoadedTrainingCheckpoint,
     load_network_checkpoint,
+    load_training_checkpoint,
     save_network_checkpoint,
+    save_training_checkpoint,
 )
 from tamanobori.training.loss import (
     TrainingLossBreakdown,
@@ -44,6 +47,7 @@ __all__ = [
     "EncodedFeaturePair",
     "FeatureTensorProvider",
     "LoadedNetworkCheckpoint",
+    "LoadedTrainingCheckpoint",
     "NpzFeatureProvider",
     "RustFeatureProvider",
     "BatchTargetFields",
@@ -65,7 +69,9 @@ __all__ = [
     "TrainingStepResult",
     "compute_training_loss",
     "load_network_checkpoint",
+    "load_training_checkpoint",
     "save_network_checkpoint",
+    "save_training_checkpoint",
     "train_one_batch",
     "train_one_epoch",
     "train_one_sample_batch",

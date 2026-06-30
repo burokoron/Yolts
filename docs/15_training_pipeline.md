@@ -748,7 +748,9 @@ DatasetSampler
 
 trainer 接続 v0 は `train_one_sample_batch(network, optimizer, sample_batch, feature_provider, config=None)` として公開する。1 つの `TrainingSampleBatch` を `build_training_batch` で `TrainingBatch` に変換し、既存の `train_one_batch` へ 1 optimizer step を委譲する薄い API である。
 
-次段の epoch 接続 v0 は `train_one_epoch(network, optimizer, sampler, feature_provider, *, epoch=0, initial_global_step=0, config=None)` として公開する。`sampler.iter_epoch(epoch=epoch)` が返す `TrainingSampleBatch` 群を順に `train_one_sample_batch` へ委譲し、`TrainingEpochStepResult` / `TrainingEpochResult` で `epoch`、`batch_index`、`global_step`（`initial_global_step` からの 0-based step index）、`num_samples`、`next_global_step` を返す。`initial_global_step < 0` は `ValueError`。途中 batch で例外が出た場合、後続 batch は実行せず例外を伝播し、既に成功した optimizer step は rollback しない。checkpoint / resume、quarantine log 出力、scheduler / EMA、source/mode weighting は後続コミットで扱う。
+次段の epoch 接続 v0 は `train_one_epoch(network, optimizer, sampler, feature_provider, *, epoch=0, initial_global_step=0, config=None)` として公開する。`sampler.iter_epoch(epoch=epoch)` が返す `TrainingSampleBatch` 群を順に `train_one_sample_batch` へ委譲し、`TrainingEpochStepResult` / `TrainingEpochResult` で `epoch`、`batch_index`、`global_step`（`initial_global_step` からの 0-based step index）、`num_samples`、`next_global_step` を返す。`initial_global_step < 0` は `ValueError`。途中 batch で例外が出た場合、後続 batch は実行せず例外を伝播し、既に成功した optimizer step は rollback しない。
+
+training checkpoint v0 は `save_training_checkpoint` / `load_training_checkpoint` で network + optimizer state + metadata（`optimizer_step` を resume cursor として）の保存・復元まで対応する。保存・読み込みの双方で `optimizer_step >= 0` を検査する。epoch 境界から `initial_global_step=loaded.metadata.optimizer_step` で再開する想定。既存の `save_network_checkpoint` / `load_network_checkpoint` は互換維持。scheduler / EMA / quarantine log / run log / dataset cursor の途中再開、source/mode weighting は後続コミットで扱う。
 
 v0 はまだ source/mode/outcome weighting、同一 game 抑制ではない。tensorized target は `build_training_batch` で構築し、`TrainingBatch.validate()` と `compute_training_loss(output, batch, config)` で使用する。SFEN からの training-time feature encode は PyO3/maturin 正本で接続済みである。
 
@@ -1408,6 +1410,10 @@ policy target だけ存在:
 ## 11. checkpoint 管理
 
 ### 11.1 checkpoint 内容
+
+現実装 v0 では、`tamanobori.training.save_training_checkpoint` / `load_training_checkpoint` が training checkpoint の正本である。payload は network checkpoint と同じ version / shape / metadata 検査を再利用し、追加で `optimizer_state_dict` を必須とする。`CheckpointMetadata.optimizer_step` は resume 用 cursor として扱い、保存・読み込みの双方で `>= 0` を要求する。optimizer class / hyperparameter の復元は呼び出し側の責務とし、loader は `optimizer_state_dict` が mapping であることだけを検査する。scheduler / EMA / quarantine log / run log / dataset cursor の途中再開は後続コミットで扱う。
+
+以下は checkpoint 管理の目標仕様である。現実装 v0 の `CheckpointMetadata` はそのサブセット（`checkpoint_id`、`model_config_id`、`dataset_ids`、`optimizer_step`、各 version フィールド）のみを保持する。
 
 checkpoint には以下を保存する。
 
