@@ -7,17 +7,21 @@ from typing import Any
 import pytest
 import torch
 
+from tamanobori import _rust
 from tamanobori.data import (
     SparseMoveDistribution,
     TargetLossWeights,
     TrainingSample,
+    TrainingSampleBatch,
 )
 from tamanobori.network import BakuretsuTamanoboriNetwork, NetworkConfig
 from tamanobori.network.output import NetworkOutput
 from tamanobori.training import (
+    RustFeatureProvider,
     TrainingLossConfig,
     TrainingStepConfig,
     train_one_batch,
+    train_one_sample_batch,
     train_one_step,
 )
 from tamanobori.training.batch import (
@@ -486,3 +490,108 @@ def test_train_one_batch_rejects_invalid_training_sample() -> None:
 
     after = _param_snapshot(network)
     _assert_params_unchanged(before, after)
+
+
+def test_train_one_sample_batch_updates_parameters_with_rust_feature_provider() -> None:
+    legal_moves = (0, MOVE_LABEL_SIZE - 1)
+    sample = _make_sample(
+        legal_moves=legal_moves,
+        policy_normal_target=_policy_target(legal_moves, (0.7, 0.3)),
+    )
+    sample_batch = TrainingSampleBatch(samples=(sample,), epoch=0, batch_index=0)
+    network = BakuretsuTamanoboriNetwork(_small_network_config())
+    optimizer = torch.optim.SGD(network.parameters(), lr=0.1)
+    provider = RustFeatureProvider()
+    before = _param_snapshot(network)
+
+    result = train_one_sample_batch(network, optimizer, sample_batch, provider)
+
+    after = _param_snapshot(network)
+    changed = any(not torch.equal(before[name], after[name]) for name in before)
+    assert changed
+
+    assert math.isfinite(result.metrics.total)
+    assert result.metrics.policy_normal is not None
+    assert math.isfinite(result.metrics.policy_normal)
+    assert math.isfinite(result.grad_norm)
+
+
+def test_train_one_sample_batch_does_not_optimizer_step_on_feature_provider_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legal_moves = (0, MOVE_LABEL_SIZE - 1)
+    sample = _make_sample(
+        legal_moves=legal_moves,
+        policy_normal_target=_policy_target(legal_moves, (0.7, 0.3)),
+    )
+    sample_batch = TrainingSampleBatch(samples=(sample,), epoch=0, batch_index=0)
+    network = BakuretsuTamanoboriNetwork(_small_network_config())
+    optimizer = torch.optim.SGD(network.parameters(), lr=0.1)
+    provider = RustFeatureProvider()
+    before = _param_snapshot(network)
+
+    def _wrong_version(_sfen: str) -> tuple[str, bytes, bytes]:
+        size1 = FEATURES1_NUM * BOARD_SIZE * BOARD_SIZE
+        size2 = FEATURES2_NUM * BOARD_SIZE * BOARD_SIZE
+        return (
+            "feature_v0_other",
+            bytes(size1),
+            bytes(size2),
+        )
+
+    monkeypatch.setattr(_rust, "encode_input_features", _wrong_version)
+
+    with pytest.raises(ValueError, match="feature_version mismatch"):
+        train_one_sample_batch(network, optimizer, sample_batch, provider)
+
+    after = _param_snapshot(network)
+    _assert_params_unchanged(before, after)
+
+
+def test_train_one_sample_batch_forwards_training_step_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legal_moves = (0, MOVE_LABEL_SIZE - 1)
+    sample = _make_sample(
+        legal_moves=legal_moves,
+        policy_normal_target=_policy_target(legal_moves, (0.7, 0.3)),
+    )
+    sample_batch = TrainingSampleBatch(samples=(sample,), epoch=0, batch_index=0)
+    network = BakuretsuTamanoboriNetwork(_small_network_config())
+    optimizer = torch.optim.SGD(network.parameters(), lr=0.1)
+    provider = RustFeatureProvider()
+    config = TrainingStepConfig(grad_clip_norm=0.5)
+    captured_configs: list[TrainingStepConfig | None] = []
+    original_train_one_batch = train_one_batch
+
+    def spy_train_one_batch(
+        network_arg: BakuretsuTamanoboriNetwork,
+        optimizer_arg: torch.optim.Optimizer,
+        batch: TrainingBatch,
+        config: TrainingStepConfig | None = None,
+    ):
+        captured_configs.append(config)
+        return original_train_one_batch(
+            network_arg,
+            optimizer_arg,
+            batch,
+            config=config,
+        )
+
+    monkeypatch.setattr(
+        "tamanobori.training.trainer.train_one_batch",
+        spy_train_one_batch,
+    )
+
+    result = train_one_sample_batch(
+        network,
+        optimizer,
+        sample_batch,
+        provider,
+        config=config,
+    )
+
+    assert len(captured_configs) == 1
+    assert captured_configs[0] is config
+    assert math.isfinite(result.metrics.total)
+    assert math.isfinite(result.grad_norm)

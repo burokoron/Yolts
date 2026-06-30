@@ -744,7 +744,9 @@ DatasetSampler
 
 `DatasetSampler(samples, config)` は split 後の `train_samples` / `validation_samples` などの sample sequence を受け取り、`iter_epoch(epoch=0)` で `TrainingSampleBatch` を返す。`shuffle=True` の順序は `seed + epoch + sample_id + original_index` から作る安定 hash sort とする。`drop_last` で端数 batch の扱いを制御する。`batch_size <= 0`、空 samples、`epoch < 0` は `ValueError` にする。`drop_last=True` かつ `len(samples) < batch_size` のときは full batch を 1 つも作れないため、`iter_epoch` 呼び出し時に `ValueError` にする。
 
-`TrainingSampleBatch.batch_index` は epoch 内で 0 から始まる。optimizer step などの global index は呼び出し側が `epoch * batches_per_epoch + batch_index` などで組み立てる。trainer 接続コミットで global step の責務を明記してもよい。
+`TrainingSampleBatch.batch_index` は epoch 内で 0 から始まる。optimizer step などの global index は呼び出し側が `epoch * batches_per_epoch + batch_index` などで組み立てる。`TrainingStepResult` には epoch・batch_index・global_step を含めない。
+
+trainer 接続 v0 は `train_one_sample_batch(network, optimizer, sample_batch, feature_provider, config=None)` として公開する。1 つの `TrainingSampleBatch` を `build_training_batch` で `TrainingBatch` に変換し、既存の `train_one_batch` へ 1 optimizer step を委譲する薄い API である。epoch loop、global step 計算、checkpoint / resume、quarantine log 出力は後続コミットで扱う。
 
 v0 はまだ source/mode/outcome weighting、同一 game 抑制、trainer epoch loop 接続ではない。tensorized target は `build_training_batch` で構築し、`TrainingBatch.validate()` と `compute_training_loss(output, batch, config)` で使用する。SFEN からの training-time feature encode は PyO3/maturin 正本で接続済みである。
 
@@ -970,7 +972,7 @@ rule_version
 
 ### 7.3 TrainingBatch
 
-現実装 v0 では、`tamanobori.training.TrainingBatch` を encoded feature と tensorized target の batch 境界として公開する。`features1` / `features2`、`samples`、`legal_move_mask`、各 head の sparse/dense target、`sample_weights`、`target_loss_weights`、`target_masks` を保持する。`TrainingBatch.validate()` は feature shape・finite・floating-point dtype・device 一致に加え、legal mask 非空、target move の合法性、policy 確率和、q 値範囲、outcome 範囲、moves_left 非負、mask と target None の整合を検査する。`compute_training_loss(output, batch, config)` が正本であり、`compute_training_loss(output, samples, config)` は互換入口として残す。互換入口は `BatchTargetFields` のみを組み立てて loss 計算に渡し、ダミー feature を持たない。`train_one_batch` は `batch.validate()` 後に `compute_training_loss(output, batch, loss_config)` を呼ぶ。`train_one_step` は既存テスト互換のため残し、内部で一時 `TrainingBatch` を組み立てて同じ経路に乗せる。`train_one_batch` はさらに feature tensor と network parameter の device 一致も検査する。検証に失敗した場合は `ValueError` を返し、optimizer step は行わない。loss 本体は v0 では tensorized target を per-sample Python loop で消費する。GPU 上の vectorize は後続コミットで扱う。epoch loop 接続、quarantine log 出力、source/mode weighting は後続コミットで扱う。
+現実装 v0 では、`tamanobori.training.TrainingBatch` を encoded feature と tensorized target の batch 境界として公開する。`features1` / `features2`、`samples`、`legal_move_mask`、各 head の sparse/dense target、`sample_weights`、`target_loss_weights`、`target_masks` を保持する。`TrainingBatch.validate()` は feature shape・finite・floating-point dtype・device 一致に加え、legal mask 非空、target move の合法性、policy 確率和、q 値範囲、outcome 範囲、moves_left 非負、mask と target None の整合を検査する。`compute_training_loss(output, batch, config)` が正本であり、`compute_training_loss(output, samples, config)` は互換入口として残す。互換入口は `BatchTargetFields` のみを組み立てて loss 計算に渡し、ダミー feature を持たない。`train_one_batch` は `batch.validate()` 後に `compute_training_loss(output, batch, loss_config)` を呼ぶ。`train_one_sample_batch` は `DatasetSampler` が返す `TrainingSampleBatch` を `build_training_batch` で `TrainingBatch` に変換し、`train_one_batch` へ委譲する。`train_one_step` は既存テスト互換のため残し、内部で一時 `TrainingBatch` を組み立てて同じ経路に乗せる。`train_one_batch` はさらに feature tensor と network parameter の device 一致も検査する。検証に失敗した場合は `ValueError` を返し、optimizer step は行わない。loss 本体は v0 では tensorized target を per-sample Python loop で消費する。GPU 上の vectorize は後続コミットで扱う。epoch loop 接続、quarantine log 出力、source/mode weighting は後続コミットで扱う。
 
 trainer に渡す batch は以下の構造体相当とする。
 

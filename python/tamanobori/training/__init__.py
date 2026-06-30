@@ -32,6 +32,7 @@ from tamanobori.training.trainer import (
     TrainingStepMetrics,
     TrainingStepResult,
     train_one_batch,
+    train_one_sample_batch,
     train_one_step,
 )
 
@@ -61,5 +62,6 @@ __all__ = [
     "load_network_checkpoint",
     "save_network_checkpoint",
     "train_one_batch",
+    "train_one_sample_batch",
     "train_one_step",
 ]

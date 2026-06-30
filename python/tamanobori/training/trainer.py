@@ -8,10 +8,14 @@ import torch
 import torch.nn as nn
 from torch.optim import Optimizer
 
-from tamanobori.data import TrainingSample
+from tamanobori.data import TrainingSample, TrainingSampleBatch
 from tamanobori.training.batch import (
     TrainingBatch,
     training_batch_from_samples_and_features,
+)
+from tamanobori.training.batch_builder import (
+    FeatureTensorProvider,
+    build_training_batch,
 )
 from tamanobori.training.loss import (
     TrainingLossBreakdown,
@@ -86,6 +90,23 @@ def train_one_step(
     """Run a single optimizer step on one encoded-feature batch."""
     batch = training_batch_from_samples_and_features(features1, features2, samples)
     return _train_one_batch_impl(network, optimizer, batch, config=config)
+
+
+def train_one_sample_batch(
+    network: nn.Module,
+    optimizer: Optimizer,
+    sample_batch: TrainingSampleBatch,
+    feature_provider: FeatureTensorProvider,
+    config: TrainingStepConfig | None = None,
+) -> TrainingStepResult:
+    """Run a single optimizer step from one ``TrainingSampleBatch``.
+
+    Builds a ``TrainingBatch`` via ``build_training_batch`` and delegates to
+    ``train_one_batch``. Exceptions from feature encoding or batch validation
+    propagate without running the optimizer step.
+    """
+    batch = build_training_batch(sample_batch, feature_provider)
+    return train_one_batch(network, optimizer, batch, config=config)
 
 
 def _train_one_batch_impl(
