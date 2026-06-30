@@ -17,6 +17,10 @@ from tamanobori.training.batch_builder import (
     FeatureTensorProvider,
     build_training_batch,
 )
+from tamanobori.training.checkpoint import (
+    LoadedTrainingCheckpoint,
+    _validate_optimizer_step_for_resume,
+)
 from tamanobori.training.loss import (
     TrainingLossBreakdown,
     TrainingLossConfig,
@@ -184,6 +188,67 @@ def train_one_epoch(
         num_samples=num_samples,
         steps=tuple(steps),
     )
+
+
+def resume_training_epoch(
+    loaded_checkpoint: LoadedTrainingCheckpoint,
+    optimizer: Optimizer,
+    sampler: DatasetSampler,
+    feature_provider: FeatureTensorProvider,
+    *,
+    epoch: int = 0,
+    config: TrainingStepConfig | None = None,
+) -> TrainingEpochResult:
+    """Resume one epoch from a loaded training checkpoint.
+
+    Restores ``optimizer`` state from the checkpoint and continues optimizer
+    steps using ``loaded_checkpoint.metadata.optimizer_step`` as
+    ``initial_global_step``. Network weights come from ``loaded_checkpoint.network``.
+    Optimizer class and hyperparameters must be created by the caller for
+    ``loaded_checkpoint.network.parameters()``; failures from
+    ``optimizer.load_state_dict`` propagate unchanged. Version, shape, and
+    config validation are not re-run here; ``optimizer_step`` is defensively
+    re-validated for callers that construct ``LoadedTrainingCheckpoint`` directly.
+    """
+    network = loaded_checkpoint.network
+    metadata = loaded_checkpoint.metadata
+    _validate_optimizer_step_for_resume(metadata)
+    _validate_optimizer_network_binding(network, optimizer)
+    optimizer_step = metadata.optimizer_step
+
+    optimizer.load_state_dict(loaded_checkpoint.optimizer_state_dict)
+
+    return train_one_epoch(
+        network,
+        optimizer,
+        sampler,
+        feature_provider,
+        epoch=epoch,
+        initial_global_step=optimizer_step,
+        config=config,
+    )
+
+
+def _collect_optimizer_parameters(optimizer: Optimizer) -> tuple[nn.Parameter, ...]:
+    params: list[nn.Parameter] = []
+    for group in optimizer.param_groups:
+        for param in group["params"]:
+            params.append(param)
+    return tuple(params)
+
+
+def _validate_optimizer_network_binding(
+    network: nn.Module,
+    optimizer: Optimizer,
+) -> None:
+    expected = tuple(network.parameters())
+    actual = _collect_optimizer_parameters(optimizer)
+    if len(actual) != len(expected) or any(
+        actual_param is not expected_param
+        for actual_param, expected_param in zip(actual, expected, strict=True)
+    ):
+        msg = "optimizer must be bound to loaded_checkpoint.network parameters"
+        raise ValueError(msg)
 
 
 def _train_one_batch_impl(

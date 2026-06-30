@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import torch
@@ -19,9 +20,15 @@ from tamanobori.data import (
 from tamanobori.network import BakuretsuTamanoboriNetwork, NetworkConfig
 from tamanobori.network.output import NetworkOutput
 from tamanobori.training import (
+    CheckpointMetadata,
+    LoadedTrainingCheckpoint,
     RustFeatureProvider,
+    TrainingEpochResult,
     TrainingLossConfig,
     TrainingStepConfig,
+    load_training_checkpoint,
+    resume_training_epoch,
+    save_training_checkpoint,
     train_one_batch,
     train_one_epoch,
     train_one_sample_batch,
@@ -812,3 +819,256 @@ def test_train_one_epoch_propagates_batch_errors_without_running_later_batches(
     after = _param_snapshot(network)
     changed = any(not torch.equal(before[name], after[name]) for name in before)
     assert changed
+
+
+def _assert_optimizer_state_dicts_equal(
+    actual: dict[str, object],
+    expected: dict[str, object],
+) -> None:
+    assert actual["param_groups"] == expected["param_groups"]
+
+    actual_state_obj = actual["state"]
+    expected_state_obj = expected["state"]
+    assert isinstance(actual_state_obj, dict)
+    assert isinstance(expected_state_obj, dict)
+    actual_state = cast(dict[int, dict[str, Any]], actual_state_obj)
+    expected_state = cast(dict[int, dict[str, Any]], expected_state_obj)
+    assert actual_state.keys() == expected_state.keys()
+
+    for param_id, actual_param_state in actual_state.items():
+        expected_param_state = expected_state[param_id]
+        assert actual_param_state.keys() == expected_param_state.keys()
+        for key, value in actual_param_state.items():
+            expected_value = expected_param_state[key]
+            if isinstance(value, torch.Tensor):
+                assert isinstance(expected_value, torch.Tensor)
+                torch.testing.assert_close(value, expected_value)
+            else:
+                assert value == expected_value
+
+
+def _make_checkpoint_metadata(*, optimizer_step: int = 0) -> CheckpointMetadata:
+    return CheckpointMetadata(
+        checkpoint_id="ckpt-1",
+        model_config_id="default",
+        dataset_ids=("dataset-a",),
+        optimizer_step=optimizer_step,
+    )
+
+
+def test_resume_training_epoch_honors_checkpoint_optimizer_step(
+    tmp_path: Path,
+) -> None:
+    network, optimizer, sampler, provider = _epoch_training_setup(
+        sample_count=5,
+        batch_size=2,
+    )
+    epoch = 0
+    initial_global_step = 7
+    metadata = _make_checkpoint_metadata(optimizer_step=initial_global_step)
+
+    path = tmp_path / "training.pt"
+    save_training_checkpoint(path, network, optimizer, metadata)
+    loaded = load_training_checkpoint(path)
+    resume_optimizer = torch.optim.SGD(loaded.network.parameters(), lr=0.1)
+
+    result = resume_training_epoch(
+        loaded,
+        resume_optimizer,
+        sampler,
+        provider,
+        epoch=epoch,
+    )
+
+    assert result.epoch == epoch
+    assert result.initial_global_step == initial_global_step
+    assert result.num_optimizer_steps == 3
+    assert result.num_samples == 5
+    assert result.next_global_step == initial_global_step + 3
+    assert [step.global_step for step in result.steps] == [7, 8, 9]
+    assert [step.batch_index for step in result.steps] == [0, 1, 2]
+
+
+def test_resume_training_epoch_loads_optimizer_state_before_training(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    network, optimizer, sampler, provider = _epoch_training_setup(
+        sample_count=4,
+        batch_size=2,
+    )
+    epoch = 0
+    sample_batch = next(sampler.iter_epoch(epoch=epoch))
+    train_one_sample_batch(network, optimizer, sample_batch, provider)
+    expected_optimizer_state = optimizer.state_dict()
+    metadata = _make_checkpoint_metadata(optimizer_step=3)
+
+    path = tmp_path / "training.pt"
+    save_training_checkpoint(path, network, optimizer, metadata)
+    loaded = load_training_checkpoint(path)
+
+    resume_network = loaded.network
+    resume_optimizer = torch.optim.SGD(
+        resume_network.parameters(),
+        lr=0.1,
+        momentum=0.9,
+    )
+    captured_optimizer_states: list[dict[str, object]] = []
+    original_train_one_epoch = train_one_epoch
+
+    def spy_train_one_epoch(
+        network_arg: BakuretsuTamanoboriNetwork,
+        optimizer_arg: torch.optim.Optimizer,
+        sampler_arg: DatasetSampler,
+        feature_provider: RustFeatureProvider,
+        *,
+        epoch: int = 0,
+        initial_global_step: int = 0,
+        config: TrainingStepConfig | None = None,
+    ) -> TrainingEpochResult:
+        captured_optimizer_states.append(optimizer_arg.state_dict())
+        return original_train_one_epoch(
+            network_arg,
+            optimizer_arg,
+            sampler_arg,
+            feature_provider,
+            epoch=epoch,
+            initial_global_step=initial_global_step,
+            config=config,
+        )
+
+    monkeypatch.setattr(
+        "tamanobori.training.trainer.train_one_epoch",
+        spy_train_one_epoch,
+    )
+
+    resume_training_epoch(
+        loaded,
+        resume_optimizer,
+        sampler,
+        provider,
+        epoch=epoch,
+    )
+
+    assert len(captured_optimizer_states) == 1
+    _assert_optimizer_state_dicts_equal(
+        captured_optimizer_states[0],
+        expected_optimizer_state,
+    )
+
+
+def test_resume_training_epoch_rejects_negative_optimizer_step() -> None:
+    network, optimizer, sampler, provider = _epoch_training_setup(
+        sample_count=4,
+        batch_size=2,
+    )
+    metadata = _make_checkpoint_metadata(optimizer_step=-1)
+    loaded = LoadedTrainingCheckpoint(
+        network=network,
+        metadata=metadata,
+        optimizer_state_dict=optimizer.state_dict(),
+    )
+    resume_optimizer = torch.optim.SGD(network.parameters(), lr=0.99)
+    before_state = resume_optimizer.state_dict()
+
+    with pytest.raises(ValueError, match="metadata.optimizer_step must be >= 0"):
+        resume_training_epoch(
+            loaded,
+            resume_optimizer,
+            sampler,
+            provider,
+        )
+
+    _assert_optimizer_state_dicts_equal(resume_optimizer.state_dict(), before_state)
+
+
+def test_resume_training_epoch_rejects_optimizer_bound_to_different_network(
+    tmp_path: Path,
+) -> None:
+    network, optimizer, sampler, provider = _epoch_training_setup(
+        sample_count=4,
+        batch_size=2,
+    )
+    metadata = _make_checkpoint_metadata(optimizer_step=2)
+
+    path = tmp_path / "training.pt"
+    save_training_checkpoint(path, network, optimizer, metadata)
+    loaded = load_training_checkpoint(path)
+
+    other_network = BakuretsuTamanoboriNetwork(_small_network_config())
+    wrong_optimizer = torch.optim.SGD(other_network.parameters(), lr=0.1)
+    before_state = wrong_optimizer.state_dict()
+
+    with pytest.raises(
+        ValueError,
+        match="optimizer must be bound to loaded_checkpoint.network parameters",
+    ):
+        resume_training_epoch(
+            loaded,
+            wrong_optimizer,
+            sampler,
+            provider,
+        )
+
+    _assert_optimizer_state_dicts_equal(wrong_optimizer.state_dict(), before_state)
+
+
+def test_resume_training_epoch_rejects_optimizer_bound_to_preload_network(
+    tmp_path: Path,
+) -> None:
+    network, optimizer, sampler, provider = _epoch_training_setup(
+        sample_count=4,
+        batch_size=2,
+    )
+    metadata = _make_checkpoint_metadata(optimizer_step=2)
+
+    path = tmp_path / "training.pt"
+    save_training_checkpoint(path, network, optimizer, metadata)
+    loaded = load_training_checkpoint(path)
+
+    wrong_optimizer = torch.optim.SGD(network.parameters(), lr=0.1)
+    before_state = wrong_optimizer.state_dict()
+
+    with pytest.raises(
+        ValueError,
+        match="optimizer must be bound to loaded_checkpoint.network parameters",
+    ):
+        resume_training_epoch(
+            loaded,
+            wrong_optimizer,
+            sampler,
+            provider,
+        )
+
+    _assert_optimizer_state_dicts_equal(wrong_optimizer.state_dict(), before_state)
+
+
+def test_resume_training_epoch_rejects_optimizer_with_reversed_parameter_order(
+    tmp_path: Path,
+) -> None:
+    network, optimizer, sampler, provider = _epoch_training_setup(
+        sample_count=4,
+        batch_size=2,
+    )
+    metadata = _make_checkpoint_metadata(optimizer_step=2)
+
+    path = tmp_path / "training.pt"
+    save_training_checkpoint(path, network, optimizer, metadata)
+    loaded = load_training_checkpoint(path)
+
+    reversed_params = list(reversed(tuple(loaded.network.parameters())))
+    wrong_optimizer = torch.optim.SGD(reversed_params, lr=0.1)
+    before_state = wrong_optimizer.state_dict()
+
+    with pytest.raises(
+        ValueError,
+        match="optimizer must be bound to loaded_checkpoint.network parameters",
+    ):
+        resume_training_epoch(
+            loaded,
+            wrong_optimizer,
+            sampler,
+            provider,
+        )
+
+    _assert_optimizer_state_dicts_equal(wrong_optimizer.state_dict(), before_state)
