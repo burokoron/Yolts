@@ -171,6 +171,51 @@ def test_load_network_checkpoint_rejects_tampered_compatibility_fields(
         _tamper_and_load(tmp_path, payload)
 
 
+def test_load_network_checkpoint_accepts_outcome_cause_order_as_list(
+    tmp_path: Path,
+) -> None:
+    config = NetworkConfig.default()
+    network = BakuretsuTamanoboriNetwork(config)
+    metadata = _make_metadata()
+    payload = _save_and_load_payload(tmp_path, network, metadata)
+    payload["outcome_cause_order"] = list(OUTCOME_CAUSE_ORDER)
+
+    tampered_path = tmp_path / "outcome-cause-order-list.pt"
+    torch.save(payload, tampered_path)
+    loaded = load_network_checkpoint(tampered_path)
+
+    assert loaded.metadata == metadata
+
+
+@pytest.mark.parametrize(
+    "tampered_value",
+    [
+        "not-a-sequence",
+        b"not-a-sequence",
+        42,
+    ],
+)
+def test_load_network_checkpoint_rejects_invalid_outcome_cause_order_type(
+    tmp_path: Path,
+    tampered_value: object,
+) -> None:
+    config = NetworkConfig.default()
+    network = BakuretsuTamanoboriNetwork(config)
+    metadata = _make_metadata()
+    payload = _save_and_load_payload(tmp_path, network, metadata)
+    payload["outcome_cause_order"] = tampered_value
+
+    with pytest.raises(
+        ValueError,
+        match="outcome_cause_order must be an iterable sequence",
+    ):
+        _tamper_and_load(
+            tmp_path,
+            payload,
+            filename="invalid-outcome-cause-order-type.pt",
+        )
+
+
 def test_load_network_checkpoint_rejects_features1_num_network_config_mismatch(
     tmp_path: Path,
 ) -> None:

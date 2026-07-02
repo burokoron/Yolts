@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -48,35 +48,6 @@ NETWORK_CHECKPOINT_REQUIRED_KEYS = (
 TRAINING_CHECKPOINT_REQUIRED_KEYS = (
     *NETWORK_CHECKPOINT_REQUIRED_KEYS,
     "optimizer_state_dict",
-)
-
-
-def _identity(value: object) -> object:
-    return value
-
-
-def _coerce_tuple(value: object) -> object:
-    if isinstance(value, tuple):
-        return value
-    if isinstance(value, Iterable) and not isinstance(value, (str, bytes)):
-        return tuple(value)
-    msg = "outcome_cause_order must be an iterable sequence"
-    raise ValueError(msg)
-
-
-CompatibilityCoerce = Callable[[object], object]
-
-COMPATIBILITY_FIELDS: tuple[tuple[str, object, CompatibilityCoerce], ...] = (
-    ("checkpoint_version", CHECKPOINT_VERSION, _identity),
-    ("network_output_version", NETWORK_OUTPUT_VERSION, _identity),
-    ("feature_version", FEATURE_VERSION, _identity),
-    ("move_label_version", MOVE_LABEL_VERSION, _identity),
-    ("target_version", TARGET_VERSION, _identity),
-    ("features1_num", FEATURES1_NUM, _identity),
-    ("features2_num", FEATURES2_NUM, _identity),
-    ("move_label_size", MOVE_LABEL_SIZE, _identity),
-    ("move_label_planes", MOVE_LABEL_PLANES, _identity),
-    ("outcome_cause_order", OUTCOME_CAUSE_ORDER, _coerce_tuple),
 )
 
 
@@ -185,10 +156,64 @@ def _validate_optimizer_step_for_resume(metadata: CheckpointMetadata) -> None:
         raise ValueError(msg)
 
 
+def _validate_outcome_cause_order(value: object) -> None:
+    if isinstance(value, tuple):
+        actual = value
+    elif isinstance(value, Iterable) and not isinstance(value, (str, bytes)):
+        actual = tuple(value)
+    else:
+        msg = "outcome_cause_order must be an iterable sequence"
+        raise ValueError(msg)
+    _validate_version_field("outcome_cause_order", actual, OUTCOME_CAUSE_ORDER)
+
+
 def _validate_payload_compatibility(payload: dict[str, Any]) -> None:
-    for name, expected, coerce in COMPATIBILITY_FIELDS:
-        actual = coerce(payload[name])
-        _validate_version_field(name, actual, expected)
+    _validate_version_field(
+        "checkpoint_version",
+        payload["checkpoint_version"],
+        CHECKPOINT_VERSION,
+    )
+    _validate_version_field(
+        "network_output_version",
+        payload["network_output_version"],
+        NETWORK_OUTPUT_VERSION,
+    )
+    _validate_version_field(
+        "feature_version",
+        payload["feature_version"],
+        FEATURE_VERSION,
+    )
+    _validate_version_field(
+        "move_label_version",
+        payload["move_label_version"],
+        MOVE_LABEL_VERSION,
+    )
+    _validate_version_field(
+        "target_version",
+        payload["target_version"],
+        TARGET_VERSION,
+    )
+    _validate_version_field(
+        "features1_num",
+        payload["features1_num"],
+        FEATURES1_NUM,
+    )
+    _validate_version_field(
+        "features2_num",
+        payload["features2_num"],
+        FEATURES2_NUM,
+    )
+    _validate_version_field(
+        "move_label_size",
+        payload["move_label_size"],
+        MOVE_LABEL_SIZE,
+    )
+    _validate_version_field(
+        "move_label_planes",
+        payload["move_label_planes"],
+        MOVE_LABEL_PLANES,
+    )
+    _validate_outcome_cause_order(payload["outcome_cause_order"])
 
 
 def _validate_payload_network_config_consistency(
