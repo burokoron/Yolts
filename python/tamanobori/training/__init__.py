@@ -24,6 +24,10 @@ from tamanobori.training.loss import (
     TrainingLossConfig,
     compute_training_loss,
 )
+from tamanobori.training.run import (
+    TrainingRunResult,
+    train_one_epoch_with_run_log,
+)
 from tamanobori.training.run_log import (
     TrainingRunLog,
     build_training_run_log,
@@ -62,6 +66,7 @@ __all__ = [
     "TrainingEpochResult",
     "TrainingEpochStepResult",
     "TrainingRunLog",
+    "TrainingRunResult",
     "TrainingStepConfig",
     "TrainingStepMetrics",
     "TrainingStepResult",
@@ -74,6 +79,7 @@ __all__ = [
     "save_training_checkpoint",
     "train_one_batch",
     "train_one_epoch",
+    "train_one_epoch_with_run_log",
     "train_one_sample_batch",
     "training_run_log_from_dict",
     "training_run_log_to_dict",
