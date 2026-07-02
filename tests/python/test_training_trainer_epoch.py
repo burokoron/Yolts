@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import pytest
 import torch
@@ -39,6 +40,35 @@ def _policy_samples(count: int) -> tuple[TrainingSample, ...]:
             ),
         )
         for index in range(count)
+    )
+
+
+def _mixed_batch_summary_samples() -> tuple[TrainingSample, ...]:
+    legal_moves = (0, MOVE_LABEL_SIZE - 1)
+    policy_target = SparseMoveDistribution(moves=legal_moves, probs=(0.7, 0.3))
+    return (
+        replace(
+            make_training_sample(
+                sample_id="sample-selfplay-normal",
+                legal_moves=legal_moves,
+                policy_normal_target=policy_target,
+                outcome_cause_target=0,
+            ),
+            source="selfplay",
+            mode_id="normal",
+            start_position_source="initial",
+        ),
+        replace(
+            make_training_sample(
+                sample_id="sample-reanalyse-missing",
+                legal_moves=legal_moves,
+                policy_normal_target=policy_target,
+            ),
+            source="reanalyse",
+            mode_id=None,
+            outcome_cause_target=None,
+            start_position_source=None,
+        ),
     )
 
 
@@ -100,6 +130,39 @@ def test_train_one_epoch_runs_batches_in_sampler_order() -> None:
     for step in result.steps:
         assert math.isfinite(step.result.metrics.total)
         assert math.isfinite(step.result.grad_norm)
+
+
+def test_train_one_epoch_records_batch_summaries_per_step() -> None:
+    samples = _mixed_batch_summary_samples()
+    sampler = DatasetSampler(
+        samples,
+        DatasetSamplerConfig(batch_size=1, shuffle=False),
+    )
+    network = BakuretsuTamanoboriNetwork(small_network_config())
+    optimizer = torch.optim.SGD(network.parameters(), lr=0.1)
+    provider = RustFeatureProvider()
+
+    result = train_one_epoch(
+        network,
+        optimizer,
+        sampler,
+        provider,
+        epoch=0,
+        initial_global_step=0,
+    )
+
+    assert len(result.steps) == 2
+
+    first_step, second_step = result.steps
+    assert first_step.source_counts == {"selfplay": 1}
+    assert first_step.mode_counts == {"normal": 1}
+    assert first_step.outcome_counts == {"win_normal": 1}
+    assert first_step.start_position_source_counts == {"initial": 1}
+
+    assert second_step.source_counts == {"reanalyse": 1}
+    assert second_step.mode_counts == {"missing": 1}
+    assert second_step.outcome_counts == {"missing": 1}
+    assert second_step.start_position_source_counts == {"missing": 1}
 
 
 def test_train_one_epoch_honors_initial_global_step() -> None:

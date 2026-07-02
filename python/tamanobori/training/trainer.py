@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
 from torch.optim import Optimizer
 
-from tamanobori.data import DatasetSampler, TrainingSampleBatch
+from tamanobori.data import DatasetSampler, TrainingSample, TrainingSampleBatch
 from tamanobori.training.batch import TrainingBatch
 from tamanobori.training.batch_builder import (
     RustFeatureProvider,
@@ -19,6 +20,7 @@ from tamanobori.training.loss import (
     TrainingLossConfig,
     compute_training_loss,
 )
+from tamanobori.versions import OUTCOME_CAUSE_ORDER
 
 _DEFAULT_TRAINING_LOSS_CONFIG = TrainingLossConfig()
 
@@ -40,6 +42,8 @@ class TrainingStepConfig:
 
 
 _DEFAULT_TRAINING_STEP_CONFIG = TrainingStepConfig()
+
+_MISSING_BATCH_COUNT_KEY = "missing"
 
 
 @dataclass(frozen=True)
@@ -66,6 +70,10 @@ class TrainingEpochStepResult:
     batch_index: int
     global_step: int
     num_samples: int
+    source_counts: dict[str, int]
+    mode_counts: dict[str, int]
+    outcome_counts: dict[str, int]
+    start_position_source_counts: dict[str, int]
     result: TrainingStepResult
 
 
@@ -185,12 +193,19 @@ def train_one_epoch(
             config=config,
         )
         num_batch_samples = len(sample_batch.samples)
+        batch_summary = _summarize_sample_batch(sample_batch.samples)
         steps.append(
             TrainingEpochStepResult(
                 epoch=epoch,
                 batch_index=sample_batch.batch_index,
                 global_step=global_step,
                 num_samples=num_batch_samples,
+                source_counts=batch_summary["source_counts"],
+                mode_counts=batch_summary["mode_counts"],
+                outcome_counts=batch_summary["outcome_counts"],
+                start_position_source_counts=batch_summary[
+                    "start_position_source_counts"
+                ],
                 result=result,
             )
         )
@@ -300,6 +315,58 @@ def _require_finite_scalar(value: float, *, name: str) -> None:
     if not math.isfinite(value):
         msg = f"{name} must be finite, got {value}"
         raise ValueError(msg)
+
+
+def _summarize_sample_batch(
+    samples: tuple[TrainingSample, ...],
+) -> dict[str, dict[str, int]]:
+    source_counts = Counter(sample.source for sample in samples)
+    mode_counts = Counter(
+        _optional_batch_count_key(sample.mode_id, field_name="mode_id")
+        for sample in samples
+    )
+    outcome_counts = Counter(
+        _outcome_batch_count_key(sample.outcome_cause_target) for sample in samples
+    )
+    start_position_source_counts = Counter(
+        _optional_batch_count_key(
+            sample.start_position_source,
+            field_name="start_position_source",
+        )
+        for sample in samples
+    )
+    return {
+        "source_counts": dict(source_counts),
+        "mode_counts": dict(mode_counts),
+        "outcome_counts": dict(outcome_counts),
+        "start_position_source_counts": dict(start_position_source_counts),
+    }
+
+
+def _optional_batch_count_key(value: str | None, *, field_name: str) -> str:
+    if value is None:
+        return _MISSING_BATCH_COUNT_KEY
+    if value == _MISSING_BATCH_COUNT_KEY:
+        msg = (
+            f"{field_name} must not be the reserved aggregation key "
+            f"{_MISSING_BATCH_COUNT_KEY!r}"
+        )
+        raise ValueError(msg)
+    return value
+
+
+def _outcome_batch_count_key(outcome_cause_target: int | None) -> str:
+    if outcome_cause_target is None:
+        return _MISSING_BATCH_COUNT_KEY
+
+    max_class = len(OUTCOME_CAUSE_ORDER) - 1
+    if outcome_cause_target < 0 or outcome_cause_target > max_class:
+        msg = (
+            "outcome_cause_target must be in "
+            f"[0, {max_class}], got {outcome_cause_target}"
+        )
+        raise ValueError(msg)
+    return OUTCOME_CAUSE_ORDER[outcome_cause_target]
 
 
 def _breakdown_to_metrics(breakdown: TrainingLossBreakdown) -> TrainingStepMetrics:
