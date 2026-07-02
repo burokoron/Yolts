@@ -7,6 +7,12 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import TypeAlias, cast
 
+from tamanobori.data._json import (
+    _require_int,
+    _require_str,
+    _require_str_tuple,
+    _validate_object_keys,
+)
 from tamanobori.data.training_sample import TrainingSample
 from tamanobori.versions import (
     DATASET_VERSION,
@@ -171,7 +177,10 @@ def dataset_registry_entry_to_dict(entry: DatasetRegistryEntry) -> dict[str, obj
 def dataset_registry_entry_from_dict(
     payload: Mapping[str, object],
 ) -> DatasetRegistryEntry:
-    _validate_top_level_keys(payload)
+    _validate_object_keys(
+        payload,
+        expected_field_names=_DATASET_REGISTRY_ENTRY_FIELD_NAMES,
+    )
 
     dataset_version = _require_str(payload, "dataset_version")
     _validate_version_field("dataset_version", dataset_version, DATASET_VERSION)
@@ -383,18 +392,6 @@ def _validate_version_field(name: str, actual: str, expected: str) -> None:
         raise ValueError(msg)
 
 
-def _validate_top_level_keys(payload: Mapping[str, object]) -> None:
-    missing_keys = sorted(_DATASET_REGISTRY_ENTRY_FIELD_NAMES - payload.keys())
-    if missing_keys:
-        msg = f"missing keys: {missing_keys}"
-        raise ValueError(msg)
-
-    unknown_keys = sorted(set(payload.keys()) - _DATASET_REGISTRY_ENTRY_FIELD_NAMES)
-    if unknown_keys:
-        msg = f"unknown keys: {unknown_keys}"
-        raise ValueError(msg)
-
-
 def _parse_count_dict(value: object, *, field_name: str) -> dict[str, int]:
     if not isinstance(value, dict):
         msg = f"{field_name} must be an object, got {type(value).__name__}"
@@ -416,38 +413,3 @@ def _parse_count_dict(value: object, *, field_name: str) -> dict[str, int]:
             raise ValueError(msg)
         out[key] = count
     return out
-
-
-def _require_str(payload: Mapping[str, object], field_name: str) -> str:
-    value = payload[field_name]
-    if not isinstance(value, str):
-        msg = f"{field_name} must be a string, got {type(value).__name__}"
-        raise ValueError(msg)
-    return value
-
-
-def _require_int(payload: Mapping[str, object], field_name: str) -> int:
-    value = payload[field_name]
-    if isinstance(value, bool) or not isinstance(value, int):
-        msg = f"{field_name} must be an integer, got {type(value).__name__}"
-        raise ValueError(msg)
-    return value
-
-
-def _require_str_tuple(
-    payload: Mapping[str, object], field_name: str
-) -> tuple[str, ...]:
-    return _parse_str_sequence(payload[field_name], field_name=field_name)
-
-
-def _parse_str_sequence(value: object, *, field_name: str) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        msg = f"{field_name} must be an array, got {type(value).__name__}"
-        raise ValueError(msg)
-    out: list[str] = []
-    for index, item in enumerate(value):
-        if not isinstance(item, str):
-            msg = f"{field_name}[{index}] must be a string, got {type(item).__name__}"
-            raise ValueError(msg)
-        out.append(item)
-    return tuple(out)

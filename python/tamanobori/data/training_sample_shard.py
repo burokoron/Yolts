@@ -6,6 +6,20 @@ from dataclasses import fields
 from pathlib import Path
 from typing import TypeAlias, cast
 
+from tamanobori.data._json import (
+    _parse_float_sequence,
+    _parse_int_sequence,
+    _require_float,
+    _require_float_value,
+    _require_int,
+    _require_int_tuple,
+    _require_optional_float,
+    _require_optional_int,
+    _require_optional_str,
+    _require_str,
+    _require_str_tuple,
+    _validate_object_keys,
+)
 from tamanobori.data.training_sample import (
     SparseMoveDistribution,
     SparseMoveValues,
@@ -63,7 +77,10 @@ def training_sample_to_dict(sample: TrainingSample) -> dict[str, object]:
 
 
 def training_sample_from_dict(payload: Mapping[str, object]) -> TrainingSample:
-    _validate_top_level_keys(payload)
+    _validate_object_keys(
+        payload,
+        expected_field_names=_TRAINING_SAMPLE_FIELD_NAMES,
+    )
 
     sample = TrainingSample(
         sample_id=_require_str(payload, "sample_id"),
@@ -181,18 +198,6 @@ def _target_loss_weights_to_dict(weights: TargetLossWeights) -> dict[str, float]
     return {field.name: getattr(weights, field.name) for field in fields(weights)}
 
 
-def _validate_top_level_keys(payload: Mapping[str, object]) -> None:
-    missing_keys = sorted(_TRAINING_SAMPLE_FIELD_NAMES - payload.keys())
-    if missing_keys:
-        msg = f"missing keys: {missing_keys}"
-        raise ValueError(msg)
-
-    unknown_keys = sorted(set(payload.keys()) - _TRAINING_SAMPLE_FIELD_NAMES)
-    if unknown_keys:
-        msg = f"unknown keys: {unknown_keys}"
-        raise ValueError(msg)
-
-
 def _as_object_mapping(
     value: object,
     *,
@@ -295,105 +300,3 @@ def _parse_target_loss_weights(value: object) -> TargetLossWeights:
             for field in fields(TargetLossWeights)
         }
     )
-
-
-def _require_str(payload: Mapping[str, object], field_name: str) -> str:
-    value = payload[field_name]
-    if not isinstance(value, str):
-        msg = f"{field_name} must be a string, got {type(value).__name__}"
-        raise ValueError(msg)
-    return value
-
-
-def _require_optional_str(payload: Mapping[str, object], field_name: str) -> str | None:
-    value = payload[field_name]
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        msg = f"{field_name} must be a string or null, got {type(value).__name__}"
-        raise ValueError(msg)
-    return value
-
-
-def _require_int(payload: Mapping[str, object], field_name: str) -> int:
-    return _require_int_value(payload[field_name], field_name=field_name)
-
-
-def _require_optional_int(payload: Mapping[str, object], field_name: str) -> int | None:
-    value = payload[field_name]
-    if value is None:
-        return None
-    return _require_int_value(value, field_name=field_name)
-
-
-def _require_float(payload: Mapping[str, object], field_name: str) -> float:
-    return _require_float_value(payload[field_name], field_name=field_name)
-
-
-def _require_optional_float(
-    payload: Mapping[str, object],
-    field_name: str,
-) -> float | None:
-    value = payload[field_name]
-    if value is None:
-        return None
-    return _require_float_value(value, field_name=field_name)
-
-
-def _require_int_tuple(
-    payload: Mapping[str, object], field_name: str
-) -> tuple[int, ...]:
-    return _parse_int_sequence(payload[field_name], field_name=field_name)
-
-
-def _require_str_tuple(
-    payload: Mapping[str, object], field_name: str
-) -> tuple[str, ...]:
-    return _parse_str_sequence(payload[field_name], field_name=field_name)
-
-
-def _require_int_value(value: object, *, field_name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        msg = f"{field_name} must be an integer, got {type(value).__name__}"
-        raise ValueError(msg)
-    return value
-
-
-def _require_float_value(value: object, *, field_name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        msg = f"{field_name} must be a number, got {type(value).__name__}"
-        raise ValueError(msg)
-    return float(value)
-
-
-def _parse_int_sequence(value: object, *, field_name: str) -> tuple[int, ...]:
-    if not isinstance(value, list):
-        msg = f"{field_name} must be an array, got {type(value).__name__}"
-        raise ValueError(msg)
-    return tuple(
-        _require_int_value(item, field_name=f"{field_name}[{index}]")
-        for index, item in enumerate(value)
-    )
-
-
-def _parse_float_sequence(value: object, *, field_name: str) -> tuple[float, ...]:
-    if not isinstance(value, list):
-        msg = f"{field_name} must be an array, got {type(value).__name__}"
-        raise ValueError(msg)
-    return tuple(
-        _require_float_value(item, field_name=f"{field_name}[{index}]")
-        for index, item in enumerate(value)
-    )
-
-
-def _parse_str_sequence(value: object, *, field_name: str) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        msg = f"{field_name} must be an array, got {type(value).__name__}"
-        raise ValueError(msg)
-    out: list[str] = []
-    for index, item in enumerate(value):
-        if not isinstance(item, str):
-            msg = f"{field_name}[{index}] must be a string, got {type(item).__name__}"
-            raise ValueError(msg)
-        out.append(item)
-    return tuple(out)
