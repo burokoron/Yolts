@@ -754,24 +754,22 @@ training checkpoint v0 は `save_training_checkpoint` / `load_training_checkpoin
 
 v0 はまだ source/mode/outcome weighting、同一 game 抑制ではない。tensorized target は `build_training_batch` で構築し、`train_one_batch` 直前の lightweight `TrainingBatch.validate()` と `compute_training_loss(output, batch, config)` で使用する。SFEN からの training-time feature encode は PyO3/maturin 正本で接続済みである。
 
-**Precomputed feature tensor loader / TrainingBatch builder**
+**Training-time feature encoder / TrainingBatch builder**
 
 ```text
 EncodedFeaturePair
-FeatureTensorProvider
-NpzFeatureProvider
 RustFeatureProvider
 build_training_batch
 tamanobori._rust.encode_input_features
 ```
 
-`FeatureTensorProvider` は sample-aware 契約とし、`load_for_sample(sample)` で `EncodedFeaturePair` を返す。`build_training_batch(sample_batch, feature_provider)` は各 sample に対して `load_for_sample` を呼び、順序を保ったまま feature を stack し、`build_training_batch_from_features` で同じ device 上の `legal_move_mask`、sparse/dense target tensor、`sample_weights`、`target_loss_weights`、`target_masks` を構築して `TrainingBatch` を返す。semantic validation は JSONL 読込、`TrainingSample.validate()`、feature provider 側で行い、batch builder は validate を呼ばない。
+v0 の training-time feature encode は `RustFeatureProvider` のみを正本とする。`build_training_batch(sample_batch, feature_provider)` は各 sample に対して `feature_provider.load_for_sample(sample)` を呼び、順序を保ったまま feature を stack し、`build_training_batch_from_features` で同じ device 上の `legal_move_mask`、sparse/dense target tensor、`sample_weights`、`target_loss_weights`、`target_masks` を構築して `TrainingBatch` を返す。semantic validation は JSONL 読込、`TrainingSample.validate()`、feature provider 側で行い、batch builder は validate を呼ばない。
 
-`NpzFeatureProvider(root, dtype=torch.float32, device=None)` は、`features_ref` を provider `root` からの相対 path として `.npz` feature artifact を読む。`load_for_sample(sample)` は従来の `load(features_ref, expected_feature_version=sample.feature_version)` 経路を使う。`features_ref is None`、absolute path、`..` を含む parent traversal、artifact 不整合、version mismatch は `ValueError` にする。artifact は `features1`、`features2`、`feature_version`、`encoder_config_id` を必須 key とし、`features1` は `[62, 9, 9]`、`features2` は `[119, 9, 9]` を要求する。bool / numeric array は指定 `dtype` の floating tensor へ変換し、NaN / inf を拒否する。artifact の `feature_version` は `TrainingSample.feature_version` と一致必須、`encoder_config_id` は v0 では non-empty のみ検査する。
+`TrainingSample.features_ref` は dataset schema 互換のため残すが、v0 training path では参照しない。大規模化時に feature cache が必要になった場合は、別設計として再導入する。
 
 Rust/Python feature encoder 連携の正本は PyO3/maturin である。`crates/tamanobori-python` が `tamanobori._rust` を公開し、`encode_input_features(sfen: str) -> tuple[str, bytes, bytes]` を提供する。戻り値は `feature_version`、flattened `features1`（長さ `62*81`）、flattened `features2`（長さ `119*81`）である。各 byte buffer は plane-major 順の `0` / `1` のみを格納する。SFEN parse error は Python `ValueError` に変換する。subprocess CLI は作らない。
 
-`RustFeatureProvider(dtype=torch.float32, device=None)` は `sample.sfen` を `tamanobori._rust.encode_input_features` に渡し、戻り値を `np.frombuffer(..., dtype=np.uint8)` で読み、`[62, 9, 9]` / `[119, 9, 9]` に reshape して floating tensor へ変換する。`dtype` / `device` の扱いは `NpzFeatureProvider` と同じである。feature version mismatch、長さ不一致、`0` / `1` 以外の byte、reshape 不一致は `ValueError` にする。`features_ref is None` の sample でも batch 構築できる。
+`RustFeatureProvider(dtype=torch.float32, device=None)` は `sample.sfen` を `tamanobori._rust.encode_input_features` に渡し、戻り値を `np.frombuffer(..., dtype=np.uint8)` で読み、`[62, 9, 9]` / `[119, 9, 9]` に reshape して指定 `dtype` の floating tensor へ変換する。`device` を指定した場合は tensor をその device へ移す。feature version mismatch、長さ不一致、`0` / `1` 以外の byte、reshape 不一致は `ValueError` にする。
 
 ### 5.3 dataset split
 
@@ -980,7 +978,7 @@ rule_version
 
 `TrainingBatch.validate()` は optimizer step 直前の lightweight structural check に限定し、feature の rank/shape/channel/floating dtype/device、target tensor の shape/dtype/device、mask の dtype/shape、weights の shape/dtype/device のみを検査する。feature finite、sample semantic、legal mask 再構築、policy/q/dense semantic、mask と target の深い整合は行わない。これらの semantic validation は JSONL 読込、`TrainingSample.validate()`、feature provider で担保する。`compute_training_loss(output, batch, config)` は `TrainingBatch` のみを受け取り、`batch.samples` と batch 内の tensorized target を直接使って loss を計算する。
 
-`train_one_batch` は lightweight `batch.validate()`、network/device 一致検査、config/loss validation の後に forward/backward/optimizer step を 1 関数内で実行する。`train_one_sample_batch` は `DatasetSampler` が返す `TrainingSampleBatch` を `build_training_batch` で `TrainingBatch` に変換し、`train_one_batch` へ委譲する。`train_one_epoch` は `sampler.iter_epoch(epoch=epoch)` を順に消費し、各 batch を `train_one_sample_batch` へ委譲する。`resume_training_epoch` は checkpoint から optimizer state を復元し、`metadata.optimizer_step >= 0` を trainer 内で直接検査したうえで、`metadata.optimizer_step` を `initial_global_step` として `train_one_epoch` を続行する。検証に失敗した場合は `ValueError` を返し、optimizer step は行わない。loss 本体は v0 では tensorized target を per-sample Python loop で消費する。GPU 上の vectorize は後続コミットで扱う。quarantine log 出力、source/mode weighting は後続コミットで扱う。
+`train_one_batch` は lightweight `batch.validate()`、network/device 一致検査、config/loss validation の後に forward/backward/optimizer step を 1 関数内で実行する。`train_one_sample_batch` は `DatasetSampler` が返す `TrainingSampleBatch` を `build_training_batch` で `TrainingBatch` に変換し、`train_one_batch` へ委譲する。`train_one_epoch` は `sampler.iter_epoch(epoch=epoch)` を順に消費し、各 batch を `train_one_sample_batch` へ委譲する。`resume_training_epoch` は checkpoint から optimizer state を復元し、`metadata.optimizer_step >= 0` を trainer 内で直接検査したうえで、`metadata.optimizer_step` を `initial_global_step` として `train_one_epoch` を続行する。検証に失敗した場合は `ValueError` を返し、optimizer step は行わない。loss 本体は v0 では tensorized target を GPU 上の vectorized op で消費する。quarantine log 出力、source/mode weighting は後続コミットで扱う。
 
 trainer に渡す batch は以下の構造体相当とする。
 
@@ -1013,8 +1011,8 @@ class TrainingBatch:
 ```text
 [JSONL 読込 / TrainingSample.validate()]
   sample semantic、legal move、policy/q/dense target の合法性
-[FeatureTensorProvider]
-  feature artifact 整合、feature_version 一致、finite feature
+[RustFeatureProvider]
+  SFEN encode、feature_version 一致、byte 長さ・0/1 制約
 [train_one_batch 直前の TrainingBatch.validate()]
   rank/shape/channel/dtype/device、target tensor shape/dtype/device、
   mask dtype/shape、weights shape/dtype/device
@@ -1042,7 +1040,7 @@ L_total =
 
 各 head の loss は、target が存在する sample だけで計算する。
 
-v0 の `compute_training_loss` は `TrainingBatch` を入力に取り、各 head はまだ per-sample Python loop で sparse/dense target を参照する。tensorized target の GPU vectorize は後続コミットで扱う。
+v0 の `compute_training_loss` は `TrainingBatch` を入力に取り、各 head は tensorized sparse/dense target を GPU 上の vectorized op で参照する。
 
 `sample_weight`、`target_loss_weight`、mode weight、source weight は、head loss の平均時に反映する。
 
@@ -1969,7 +1967,7 @@ formal evaluation の頻度
 現時点の未決事項は以下である。
 
 ```text
-feature tensor を保存するか、常に再生成するか
+feature cache の大規模化向け再導入（v0 は SFEN から常に再生成で決定済み。v1+ で cache 導入を検討）
 大規模化時の dataset shard format
 EMA checkpoint を self-play に使うか raw checkpoint を使うか
 teacher replay をどの phase まで残すか

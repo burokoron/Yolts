@@ -10,7 +10,7 @@ from torch.optim import Optimizer
 from tamanobori.data import DatasetSampler, TrainingSampleBatch
 from tamanobori.training.batch import TrainingBatch
 from tamanobori.training.batch_builder import (
-    FeatureTensorProvider,
+    RustFeatureProvider,
     build_training_batch,
 )
 from tamanobori.training.checkpoint import LoadedTrainingCheckpoint
@@ -137,7 +137,7 @@ def train_one_sample_batch(
     network: nn.Module,
     optimizer: Optimizer,
     sample_batch: TrainingSampleBatch,
-    feature_provider: FeatureTensorProvider,
+    feature_provider: RustFeatureProvider,
     config: TrainingStepConfig | None = None,
 ) -> TrainingStepResult:
     """Run a single optimizer step from one ``TrainingSampleBatch``.
@@ -154,7 +154,7 @@ def train_one_epoch(
     network: nn.Module,
     optimizer: Optimizer,
     sampler: DatasetSampler,
-    feature_provider: FeatureTensorProvider,
+    feature_provider: RustFeatureProvider,
     *,
     epoch: int = 0,
     initial_global_step: int = 0,
@@ -212,7 +212,7 @@ def resume_training_epoch(
     loaded_checkpoint: LoadedTrainingCheckpoint,
     optimizer: Optimizer,
     sampler: DatasetSampler,
-    feature_provider: FeatureTensorProvider,
+    feature_provider: RustFeatureProvider,
     *,
     epoch: int = 0,
     config: TrainingStepConfig | None = None,
