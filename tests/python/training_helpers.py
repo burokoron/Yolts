@@ -13,12 +13,10 @@ from tamanobori.data import (
 )
 from tamanobori.network import BakuretsuTamanoboriNetwork, NetworkConfig
 from tamanobori.training.batch import (
-    BatchTargetFields,
     TargetLossWeightsBatch,
     TargetMasks,
     TrainingBatch,
-    build_batch_targets_from_samples,
-    training_batch_from_features_and_targets,
+    build_training_batch_from_features,
 )
 from tamanobori.versions import (
     BOARD_SIZE,
@@ -117,7 +115,23 @@ def empty_training_batch(
     batch_size = 0
     empty_mask = torch.zeros(batch_size, dtype=torch.bool, device=device)
     empty_weights = torch.zeros(batch_size, dtype=torch.float32, device=device)
-    targets = BatchTargetFields(
+    # build_training_batch_from_features は samples 空を拒否するため直接構築する。
+    return TrainingBatch(
+        features1=torch.zeros(
+            batch_size,
+            FEATURES1_NUM,
+            BOARD_SIZE,
+            BOARD_SIZE,
+            device=device,
+        ),
+        features2=torch.zeros(
+            batch_size,
+            FEATURES2_NUM,
+            BOARD_SIZE,
+            BOARD_SIZE,
+            device=device,
+        ),
+        samples=(),
         legal_move_mask=torch.zeros(
             batch_size,
             MOVE_LABEL_SIZE,
@@ -148,24 +162,6 @@ def empty_training_batch(
             moves_left=empty_mask,
         ),
     )
-    return training_batch_from_features_and_targets(
-        torch.zeros(
-            batch_size,
-            FEATURES1_NUM,
-            BOARD_SIZE,
-            BOARD_SIZE,
-            device=device,
-        ),
-        torch.zeros(
-            batch_size,
-            FEATURES2_NUM,
-            BOARD_SIZE,
-            BOARD_SIZE,
-            device=device,
-        ),
-        (),
-        targets,
-    )
 
 
 def make_training_batch(
@@ -173,13 +169,10 @@ def make_training_batch(
     features2: torch.Tensor,
     samples: Sequence[TrainingSample],
 ) -> TrainingBatch:
-    device = features1.device
-    targets = build_batch_targets_from_samples(samples, device=device)
-    return training_batch_from_features_and_targets(
+    return build_training_batch_from_features(
         features1,
         features2,
-        tuple(samples),
-        targets,
+        samples,
     )
 
 

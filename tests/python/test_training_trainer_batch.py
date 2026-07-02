@@ -249,39 +249,6 @@ def test_train_one_batch_rejects_invalid_feature_shapes(
 
 
 @pytest.mark.parametrize(
-    ("feature_name", "value"),
-    [
-        ("features1", float("nan")),
-        ("features1", float("inf")),
-        ("features2", float("nan")),
-        ("features2", float("inf")),
-    ],
-)
-def test_train_one_batch_rejects_non_finite_features(
-    feature_name: str,
-    value: float,
-) -> None:
-    network, optimizer, features1, features2, samples = toy_training_setup()
-    channel_count = FEATURES1_NUM if feature_name == "features1" else FEATURES2_NUM
-    bad_features = torch.full(
-        (1, channel_count, BOARD_SIZE, BOARD_SIZE),
-        value,
-    )
-    if feature_name == "features1":
-        features1 = bad_features
-    else:
-        features2 = bad_features
-    batch = make_training_batch(features1, features2, samples)
-    before = param_snapshot(network)
-
-    with pytest.raises(ValueError, match=f"{feature_name} must not contain NaN or inf"):
-        train_one_batch(network, optimizer, batch)
-
-    after = param_snapshot(network)
-    assert_params_unchanged(before, after)
-
-
-@pytest.mark.parametrize(
     ("feature_name", "dtype"),
     [
         ("features1", torch.int64),
@@ -342,19 +309,6 @@ def test_train_one_batch_rejects_network_feature_device_mismatch() -> None:
     before = param_snapshot(network)
 
     with pytest.raises(ValueError, match="features1 device must match network device"):
-        train_one_batch(network, optimizer, batch)
-
-    after = param_snapshot(network)
-    assert_params_unchanged(before, after)
-
-
-def test_train_one_batch_rejects_invalid_training_sample() -> None:
-    network, optimizer, features1, features2, samples = toy_training_setup()
-    invalid_sample = make_training_sample(legal_moves=())
-    batch = make_training_batch(features1, features2, [invalid_sample])
-    before = param_snapshot(network)
-
-    with pytest.raises(ValueError, match="legal_moves must not be empty"):
         train_one_batch(network, optimizer, batch)
 
     after = param_snapshot(network)

@@ -13,10 +13,7 @@ from tamanobori.training.batch_builder import (
     FeatureTensorProvider,
     build_training_batch,
 )
-from tamanobori.training.checkpoint import (
-    LoadedTrainingCheckpoint,
-    _validate_optimizer_step_for_resume,
-)
+from tamanobori.training.checkpoint import LoadedTrainingCheckpoint
 from tamanobori.training.loss import (
     TrainingLossBreakdown,
     TrainingLossConfig,
@@ -90,12 +87,50 @@ def train_one_batch(
 ) -> TrainingStepResult:
     """Run a single optimizer step on one encoded-feature batch.
 
-    Calls ``batch.validate()`` first. On validation failure, raises ``ValueError``
-    without running the optimizer step.
+    Runs structural ``batch.validate()``, feature/network device checks, and
+    config/loss validation before forward/backward. Also requires finite
+    ``loss.total`` and ``grad_norm`` after backward. On any validation failure,
+    raises ``ValueError`` without running the optimizer step.
     """
     batch.validate()
     _validate_features_network_device(batch.features1, batch.features2, network)
-    return _train_one_batch_impl(network, optimizer, batch, config=config)
+
+    if config is None:
+        config = _DEFAULT_TRAINING_STEP_CONFIG
+
+    config.validate()
+
+    loss_config = config.loss_config
+    if loss_config is None:
+        loss_config = _DEFAULT_TRAINING_LOSS_CONFIG
+    loss_config.validate()
+
+    network.train()
+    optimizer.zero_grad(set_to_none=True)
+
+    output = network(batch.features1, batch.features2)
+    loss_breakdown = compute_training_loss(output, batch, loss_config)
+
+    loss_value = float(loss_breakdown.total.detach().item())
+    _require_finite_scalar(loss_value, name="loss.total")
+
+    loss_breakdown.total.backward()
+
+    if config.grad_clip_norm is None:
+        clip_max_norm = float("inf")
+    else:
+        clip_max_norm = config.grad_clip_norm
+    grad_norm = float(
+        torch.nn.utils.clip_grad_norm_(network.parameters(), clip_max_norm)
+    )
+    _require_finite_scalar(grad_norm, name="grad_norm")
+
+    optimizer.step()
+
+    return TrainingStepResult(
+        metrics=_breakdown_to_metrics(loss_breakdown),
+        grad_norm=grad_norm,
+    )
 
 
 def train_one_sample_batch(
@@ -195,7 +230,9 @@ def resume_training_epoch(
     """
     network = loaded_checkpoint.network
     metadata = loaded_checkpoint.metadata
-    _validate_optimizer_step_for_resume(metadata)
+    if metadata.optimizer_step < 0:
+        msg = "metadata.optimizer_step must be >= 0"
+        raise ValueError(msg)
     _validate_optimizer_network_binding(network, optimizer)
     optimizer_step = metadata.optimizer_step
 
@@ -232,50 +269,6 @@ def _validate_optimizer_network_binding(
     ):
         msg = "optimizer must be bound to loaded_checkpoint.network parameters"
         raise ValueError(msg)
-
-
-def _train_one_batch_impl(
-    network: nn.Module,
-    optimizer: Optimizer,
-    batch: TrainingBatch,
-    config: TrainingStepConfig | None = None,
-) -> TrainingStepResult:
-    if config is None:
-        config = _DEFAULT_TRAINING_STEP_CONFIG
-
-    config.validate()
-
-    loss_config = config.loss_config
-    if loss_config is None:
-        loss_config = _DEFAULT_TRAINING_LOSS_CONFIG
-    loss_config.validate()
-
-    network.train()
-    optimizer.zero_grad(set_to_none=True)
-
-    output = network(batch.features1, batch.features2)
-    loss_breakdown = compute_training_loss(output, batch, loss_config)
-
-    loss_value = float(loss_breakdown.total.detach().item())
-    _require_finite_scalar(loss_value, name="loss.total")
-
-    loss_breakdown.total.backward()
-
-    if config.grad_clip_norm is None:
-        clip_max_norm = float("inf")
-    else:
-        clip_max_norm = config.grad_clip_norm
-    grad_norm = float(
-        torch.nn.utils.clip_grad_norm_(network.parameters(), clip_max_norm)
-    )
-    _require_finite_scalar(grad_norm, name="grad_norm")
-
-    optimizer.step()
-
-    return TrainingStepResult(
-        metrics=_breakdown_to_metrics(loss_breakdown),
-        grad_norm=grad_norm,
-    )
 
 
 def _tensor_to_float(tensor: torch.Tensor | None) -> float | None:

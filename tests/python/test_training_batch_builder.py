@@ -120,6 +120,7 @@ def _assert_sparse_distribution_matches_sample(
     *,
     sample_index: int,
     expected: SparseMoveDistribution,
+    target_mask: torch.Tensor,
 ) -> None:
     assert batch_target is not None
     entries = batch_target.sample_indices == sample_index
@@ -129,7 +130,7 @@ def _assert_sparse_distribution_matches_sample(
         batch_target.probs[entries],
         torch.tensor(expected.probs, dtype=torch.float32),
     )
-    assert batch_target.sample_mask[sample_index].item()
+    assert target_mask[sample_index].item()
 
 
 def test_build_training_batch_builds_target_tensors_in_sample_order(
@@ -158,6 +159,7 @@ def test_build_training_batch_builds_target_tensors_in_sample_order(
             batch.policy_normal_target,
             sample_index=index,
             expected=sample.policy_normal_target,
+            target_mask=batch.target_masks.policy_normal,
         )
 
     assert not batch.target_masks.policy_style.any().item()
