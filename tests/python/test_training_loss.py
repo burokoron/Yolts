@@ -27,8 +27,6 @@ from training_helpers import (
     empty_training_batch,
     make_training_batch,
     make_training_sample,
-    policy_target,
-    q_target,
 )
 
 
@@ -108,10 +106,22 @@ def _make_toy_output(batch_size: int) -> tuple[NetworkOutput, list[TrainingSampl
             make_training_sample(
                 sample_id=f"sample-{index}",
                 legal_moves=legal_moves,
-                policy_normal_target=policy_target(legal_moves, (0.6, 0.4)),
-                policy_style_target=policy_target((legal_moves[0],), (1.0,)),
-                q_normal_result_target=q_target(legal_moves, (0.5, -0.3)),
-                q_nyugyoku_target=q_target((0,), (0.25,)),
+                policy_normal_target=SparseMoveDistribution(
+                    moves=legal_moves,
+                    probs=(0.6, 0.4),
+                ),
+                policy_style_target=SparseMoveDistribution(
+                    moves=(legal_moves[0],),
+                    probs=(1.0,),
+                ),
+                q_normal_result_target=SparseMoveValues(
+                    moves=legal_moves,
+                    values=(0.5, -0.3),
+                ),
+                q_nyugyoku_target=SparseMoveValues(
+                    moves=(0,),
+                    values=(0.25,),
+                ),
                 outcome_cause_target=index % 5,
                 moves_left_target=math.log1p(50 + index),
             )
@@ -275,7 +285,7 @@ def test_policy_loss_masks_illegal_moves() -> None:
     logits[legal_moves[1]] = 2.0
     logits[illegal_move] = 100.0
 
-    target = policy_target(legal_moves, (0.7, 0.3))
+    target = SparseMoveDistribution(moves=legal_moves, probs=(0.7, 0.3))
     expected = _expected_policy_loss(logits, legal_moves, target)
 
     output = NetworkOutput(
@@ -309,7 +319,7 @@ def test_q_loss_uses_tanh_and_target_moves_only() -> None:
     q_raw[legal_moves[1]] = 2.0
     q_raw[1] = 4.0
 
-    target = q_target((0,), (0.5,))
+    target = SparseMoveValues(moves=(0,), values=(0.5,))
     expected = _expected_q_loss(q_raw, target)
 
     output = NetworkOutput(
@@ -336,7 +346,10 @@ def test_none_targets_are_excluded_from_loss() -> None:
     output, full_samples = _make_toy_output(batch_size=1)
     sample = make_training_sample(
         legal_moves=legal_moves,
-        policy_normal_target=policy_target(legal_moves, (1.0, 0.0)),
+        policy_normal_target=SparseMoveDistribution(
+            moves=legal_moves,
+            probs=(1.0, 0.0),
+        ),
         policy_style_target=None,
         q_normal_result_target=None,
         q_nyugyoku_target=None,
@@ -363,7 +376,7 @@ def test_zero_policy_target_is_distinct_from_none_target() -> None:
 
     zero_target_sample = make_training_sample(
         legal_moves=legal_moves,
-        policy_normal_target=policy_target((0,), (1.0,)),
+        policy_normal_target=SparseMoveDistribution(moves=(0,), probs=(1.0,)),
     )
     none_target_sample = make_training_sample(
         sample_id="sample-none",
@@ -399,7 +412,7 @@ def test_sample_and_head_weights_are_reflected() -> None:
     logits[:, 0] = 2.0
     logits[:, legal_moves[1]] = 1.0
 
-    target = policy_target(legal_moves, (0.6, 0.4))
+    target = SparseMoveDistribution(moves=legal_moves, probs=(0.6, 0.4))
     sample_a = make_training_sample(
         sample_id="a",
         legal_moves=legal_moves,
@@ -533,7 +546,7 @@ def test_compute_training_loss_rejects_all_missing_targets() -> None:
 
 def test_zero_sample_weight_excludes_head_from_average() -> None:
     legal_moves = (0, MOVE_LABEL_SIZE - 1)
-    target = policy_target(legal_moves, (1.0, 0.0))
+    target = SparseMoveDistribution(moves=legal_moves, probs=(1.0, 0.0))
     logits = torch.zeros(2, MOVE_LABEL_SIZE)
     logits[:, 0] = 1.0
     logits[:, legal_moves[1]] = 2.0
@@ -632,7 +645,10 @@ def test_vectorized_loss_mixed_present_and_missing_targets() -> None:
         make_training_sample(
             sample_id="with-policy",
             legal_moves=legal_moves,
-            policy_normal_target=policy_target(legal_moves, (0.6, 0.4)),
+            policy_normal_target=SparseMoveDistribution(
+                moves=legal_moves,
+                probs=(0.6, 0.4),
+            ),
         ),
         make_training_sample(
             sample_id="without-policy",
@@ -642,7 +658,7 @@ def test_vectorized_loss_mixed_present_and_missing_targets() -> None:
         make_training_sample(
             sample_id="with-q",
             legal_moves=legal_moves,
-            q_normal_result_target=q_target((0,), (0.5,)),
+            q_normal_result_target=SparseMoveValues(moves=(0,), values=(0.5,)),
         ),
         make_training_sample(
             sample_id="without-q",
@@ -706,20 +722,32 @@ def test_vectorized_loss_variable_sparse_entry_counts() -> None:
         make_training_sample(
             sample_id="two-policy-two-q",
             legal_moves=legal_moves,
-            policy_normal_target=policy_target(legal_moves, (0.6, 0.4)),
-            q_normal_result_target=q_target(legal_moves, (0.5, -0.3)),
+            policy_normal_target=SparseMoveDistribution(
+                moves=legal_moves,
+                probs=(0.6, 0.4),
+            ),
+            q_normal_result_target=SparseMoveValues(
+                moves=legal_moves,
+                values=(0.5, -0.3),
+            ),
         ),
         make_training_sample(
             sample_id="one-policy-one-q",
             legal_moves=legal_moves,
-            policy_normal_target=policy_target((0,), (1.0,)),
-            q_normal_result_target=q_target((0,), (0.25,)),
+            policy_normal_target=SparseMoveDistribution(moves=(0,), probs=(1.0,)),
+            q_normal_result_target=SparseMoveValues(moves=(0,), values=(0.25,)),
         ),
         make_training_sample(
             sample_id="two-policy-two-q-again",
             legal_moves=legal_moves,
-            policy_normal_target=policy_target(legal_moves, (0.7, 0.3)),
-            q_normal_result_target=q_target(legal_moves, (-0.2, 0.4)),
+            policy_normal_target=SparseMoveDistribution(
+                moves=legal_moves,
+                probs=(0.7, 0.3),
+            ),
+            q_normal_result_target=SparseMoveValues(
+                moves=legal_moves,
+                values=(-0.2, 0.4),
+            ),
         ),
     ]
     output = NetworkOutput(
@@ -764,7 +792,7 @@ def test_vectorized_loss_variable_sparse_entry_counts() -> None:
 
 def test_vectorized_loss_excludes_zero_per_head_sample_weights() -> None:
     legal_moves = (0, MOVE_LABEL_SIZE - 1)
-    target = policy_target(legal_moves, (0.6, 0.4))
+    target = SparseMoveDistribution(moves=legal_moves, probs=(0.6, 0.4))
     logits = torch.zeros(3, MOVE_LABEL_SIZE)
     logits[:, 0] = 2.0
     logits[:, legal_moves[1]] = 1.0
@@ -856,8 +884,11 @@ def test_compute_training_loss_backward_flows_to_inputs() -> None:
     )
     sample = make_training_sample(
         legal_moves=legal_moves,
-        policy_normal_target=policy_target(legal_moves, (0.6, 0.4)),
-        q_normal_result_target=q_target((0,), (0.5,)),
+        policy_normal_target=SparseMoveDistribution(
+            moves=legal_moves,
+            probs=(0.6, 0.4),
+        ),
+        q_normal_result_target=SparseMoveValues(moves=(0,), values=(0.5,)),
         outcome_cause_target=0,
         moves_left_target=math.log1p(50),
     )

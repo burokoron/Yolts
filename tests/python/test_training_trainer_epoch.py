@@ -8,6 +8,7 @@ import torch
 from tamanobori.data import (
     DatasetSampler,
     DatasetSamplerConfig,
+    SparseMoveDistribution,
     TrainingSample,
     TrainingSampleBatch,
 )
@@ -22,7 +23,6 @@ from tamanobori.versions import MOVE_LABEL_SIZE
 from training_helpers import (
     make_training_sample,
     param_snapshot,
-    policy_target,
     small_network_config,
 )
 
@@ -33,7 +33,10 @@ def _policy_samples(count: int) -> tuple[TrainingSample, ...]:
         make_training_sample(
             sample_id=f"sample-{index}",
             legal_moves=legal_moves,
-            policy_normal_target=policy_target(legal_moves, (0.7, 0.3)),
+            policy_normal_target=SparseMoveDistribution(
+                moves=legal_moves,
+                probs=(0.7, 0.3),
+            ),
         )
         for index in range(count)
     )

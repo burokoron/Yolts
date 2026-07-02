@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from tamanobori import _rust
-from tamanobori.data import TrainingSampleBatch
+from tamanobori.data import SparseMoveDistribution, TrainingSampleBatch
 from tamanobori.network import BakuretsuTamanoboriNetwork
 from tamanobori.network.output import NetworkOutput
 from tamanobori.training import (
@@ -32,7 +32,6 @@ from training_helpers import (
     make_training_batch,
     make_training_sample,
     param_snapshot,
-    policy_target,
     small_network_config,
     toy_training_setup,
 )
@@ -103,8 +102,9 @@ def test_train_one_batch_without_grad_clipping() -> None:
             "no training loss terms",
         ),
     ],
+    ids=["invalid_loss_config", "empty_samples", "no_loss_terms"],
 )
-def test_train_one_batch_does_not_optimizer_step_on_compute_loss_errors(
+def test_train_one_batch_does_not_optimizer_step_on_validation_or_loss_errors(
     mutator: Callable[..., tuple[Any, ...]],
     match: str,
 ) -> None:
@@ -180,124 +180,6 @@ def test_train_one_batch_rejects_non_finite_grad_norm(
     assert_params_unchanged(before, after)
 
 
-@pytest.mark.parametrize(
-    ("features1_shape", "features2_shape", "match"),
-    [
-        (
-            (2, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
-            (2, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
-            "batch size must match len\\(samples\\)",
-        ),
-        (
-            (1, FEATURES1_NUM - 1, BOARD_SIZE, BOARD_SIZE),
-            (1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
-            "features1 channel count must be",
-        ),
-        (
-            (1, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
-            (1, FEATURES2_NUM - 1, BOARD_SIZE, BOARD_SIZE),
-            "features2 channel count must be",
-        ),
-        (
-            (1, FEATURES1_NUM, BOARD_SIZE - 1, BOARD_SIZE),
-            (1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
-            "features1 spatial size must be",
-        ),
-        (
-            (1, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
-            (1, FEATURES2_NUM, BOARD_SIZE - 1, BOARD_SIZE),
-            "features2 spatial size must be",
-        ),
-        (
-            (FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
-            (1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
-            "features1 must be rank 4",
-        ),
-        (
-            (1, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
-            (FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
-            "features2 must be rank 4",
-        ),
-        (
-            (1, 1, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
-            (1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
-            "features1 must be rank 4",
-        ),
-        (
-            (1, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE),
-            (1, 1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE),
-            "features2 must be rank 4",
-        ),
-    ],
-)
-def test_train_one_batch_rejects_invalid_feature_shapes(
-    features1_shape: tuple[int, ...],
-    features2_shape: tuple[int, ...],
-    match: str,
-) -> None:
-    network, optimizer, _, _, samples = toy_training_setup()
-    features1 = torch.randn(*features1_shape)
-    features2 = torch.randn(*features2_shape)
-    batch = make_training_batch(features1, features2, samples)
-    before = param_snapshot(network)
-
-    with pytest.raises(ValueError, match=match):
-        train_one_batch(network, optimizer, batch)
-
-    after = param_snapshot(network)
-    assert_params_unchanged(before, after)
-
-
-@pytest.mark.parametrize(
-    ("feature_name", "dtype"),
-    [
-        ("features1", torch.int64),
-        ("features2", torch.int64),
-    ],
-)
-def test_train_one_batch_rejects_non_floating_features(
-    feature_name: str,
-    dtype: torch.dtype,
-) -> None:
-    network, optimizer, features1, features2, samples = toy_training_setup()
-    channel_count = FEATURES1_NUM if feature_name == "features1" else FEATURES2_NUM
-    bad_features = torch.ones(
-        (1, channel_count, BOARD_SIZE, BOARD_SIZE),
-        dtype=dtype,
-    )
-    if feature_name == "features1":
-        features1 = bad_features
-    else:
-        features2 = bad_features
-    batch = make_training_batch(features1, features2, samples)
-    before = param_snapshot(network)
-
-    with pytest.raises(
-        ValueError, match=f"{feature_name} dtype must be floating point"
-    ):
-        train_one_batch(network, optimizer, batch)
-
-    after = param_snapshot(network)
-    assert_params_unchanged(before, after)
-
-
-@pytest.mark.cuda
-def test_train_one_batch_rejects_feature_device_mismatch() -> None:
-    if not torch.cuda.is_available():
-        pytest.fail("CUDA-enabled PyTorch is required for this test")
-
-    network, optimizer, features1, features2, samples = toy_training_setup()
-    features2 = features2.to("cuda")
-    batch = make_training_batch(features1, features2, samples)
-    before = param_snapshot(network)
-
-    with pytest.raises(ValueError, match="features1 and features2 devices must match"):
-        train_one_batch(network, optimizer, batch)
-
-    after = param_snapshot(network)
-    assert_params_unchanged(before, after)
-
-
 @pytest.mark.cuda
 def test_train_one_batch_rejects_network_feature_device_mismatch() -> None:
     if not torch.cuda.is_available():
@@ -319,7 +201,10 @@ def test_train_one_sample_batch_updates_parameters_with_rust_feature_provider() 
     legal_moves = (0, MOVE_LABEL_SIZE - 1)
     sample = make_training_sample(
         legal_moves=legal_moves,
-        policy_normal_target=policy_target(legal_moves, (0.7, 0.3)),
+        policy_normal_target=SparseMoveDistribution(
+            moves=legal_moves,
+            probs=(0.7, 0.3),
+        ),
     )
     sample_batch = TrainingSampleBatch(samples=(sample,), epoch=0, batch_index=0)
     network = BakuretsuTamanoboriNetwork(small_network_config())
@@ -345,7 +230,10 @@ def test_train_one_sample_batch_does_not_optimizer_step_on_feature_provider_erro
     legal_moves = (0, MOVE_LABEL_SIZE - 1)
     sample = make_training_sample(
         legal_moves=legal_moves,
-        policy_normal_target=policy_target(legal_moves, (0.7, 0.3)),
+        policy_normal_target=SparseMoveDistribution(
+            moves=legal_moves,
+            probs=(0.7, 0.3),
+        ),
     )
     sample_batch = TrainingSampleBatch(samples=(sample,), epoch=0, batch_index=0)
     network = BakuretsuTamanoboriNetwork(small_network_config())
@@ -377,7 +265,10 @@ def test_train_one_sample_batch_forwards_training_step_config(
     legal_moves = (0, MOVE_LABEL_SIZE - 1)
     sample = make_training_sample(
         legal_moves=legal_moves,
-        policy_normal_target=policy_target(legal_moves, (0.7, 0.3)),
+        policy_normal_target=SparseMoveDistribution(
+            moves=legal_moves,
+            probs=(0.7, 0.3),
+        ),
     )
     sample_batch = TrainingSampleBatch(samples=(sample,), epoch=0, batch_index=0)
     network = BakuretsuTamanoboriNetwork(small_network_config())

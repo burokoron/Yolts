@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any, cast
 
 import pytest
 
@@ -64,27 +65,16 @@ def _make_sample(
     )
 
 
-def _policy_target(
-    moves: tuple[int, ...],
-    probs: tuple[float, ...],
-) -> SparseMoveDistribution:
-    return SparseMoveDistribution(moves=moves, probs=probs)
-
-
-def _q_target(
-    moves: tuple[int, ...],
-    values: tuple[float, ...],
-) -> SparseMoveValues:
-    return SparseMoveValues(moves=moves, values=values)
-
-
 def test_training_sample_accepts_full_targets() -> None:
     legal_moves = (0, MOVE_LABEL_SIZE - 1)
     sample = _make_sample(
         legal_moves=legal_moves,
-        policy_normal_target=_policy_target(legal_moves, (0.6, 0.4)),
-        q_normal_result_target=_q_target((0,), (1.0,)),
-        q_nyugyoku_target=_q_target((0,), (0.0,)),
+        policy_normal_target=SparseMoveDistribution(
+            moves=legal_moves,
+            probs=(0.6, 0.4),
+        ),
+        q_normal_result_target=SparseMoveValues(moves=(0,), values=(1.0,)),
+        q_nyugyoku_target=SparseMoveValues(moves=(0,), values=(0.0,)),
         outcome_cause_target=0,
         moves_left_target=math.log1p(50),
     )
@@ -122,113 +112,141 @@ def test_training_sample_rejects_invalid_side_to_move() -> None:
     _assert_validation_raises(sample, "side_to_move must be 0 or 1")
 
 
-def test_training_sample_rejects_policy_normal_target_length_mismatch() -> None:
-    sample = _make_sample(
-        policy_normal_target=_policy_target((0,), (0.5, 0.5)),
-    )
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        (
+            {
+                "policy_normal_target": SparseMoveDistribution(
+                    moves=(0,),
+                    probs=(0.5, 0.5),
+                )
+            },
+            "moves and probs length mismatch",
+        ),
+        (
+            {
+                "policy_style_target": SparseMoveDistribution(
+                    moves=(0,),
+                    probs=(0.5, 0.5),
+                )
+            },
+            "moves and probs length mismatch",
+        ),
+        (
+            {
+                "q_normal_result_target": SparseMoveValues(
+                    moves=(0,),
+                    values=(1.0, 0.0),
+                )
+            },
+            "moves and values length mismatch",
+        ),
+        (
+            {
+                "q_nyugyoku_target": SparseMoveValues(
+                    moves=(0,),
+                    values=(1.0, 0.0),
+                )
+            },
+            "moves and values length mismatch",
+        ),
+    ],
+    ids=["policy_normal", "policy_style", "q_normal_result", "q_nyugyoku"],
+)
+def test_training_sample_rejects_sparse_target_length_mismatch(
+    kwargs: dict[str, object],
+    match: str,
+) -> None:
+    sample = _make_sample(**cast(Any, kwargs))
+    _assert_validation_raises(sample, match)
 
-    _assert_validation_raises(sample, "moves and probs length mismatch")
 
-
-def test_training_sample_rejects_policy_style_target_length_mismatch() -> None:
-    sample = _make_sample(
-        policy_style_target=_policy_target((0,), (0.5, 0.5)),
-    )
-
-    _assert_validation_raises(sample, "moves and probs length mismatch")
-
-
-def test_training_sample_rejects_q_normal_result_target_length_mismatch() -> None:
-    sample = _make_sample(
-        q_normal_result_target=_q_target((0,), (1.0, 0.0)),
-    )
-
-    _assert_validation_raises(sample, "moves and values length mismatch")
-
-
-def test_training_sample_rejects_q_nyugyoku_target_length_mismatch() -> None:
-    sample = _make_sample(
-        q_nyugyoku_target=_q_target((0,), (1.0, 0.0)),
-    )
-
-    _assert_validation_raises(sample, "moves and values length mismatch")
-
-
-def test_training_sample_rejects_policy_normal_target_illegal_move() -> None:
-    sample = _make_sample(
-        legal_moves=(0,),
-        policy_normal_target=_policy_target((MOVE_LABEL_SIZE - 1,), (1.0,)),
-    )
-
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {
+            "legal_moves": (0,),
+            "policy_normal_target": SparseMoveDistribution(
+                moves=(MOVE_LABEL_SIZE - 1,),
+                probs=(1.0,),
+            ),
+        },
+        {
+            "legal_moves": (0,),
+            "policy_style_target": SparseMoveDistribution(
+                moves=(MOVE_LABEL_SIZE - 1,),
+                probs=(1.0,),
+            ),
+        },
+        {
+            "legal_moves": (0,),
+            "q_normal_result_target": SparseMoveValues(
+                moves=(MOVE_LABEL_SIZE - 1,),
+                values=(0.0,),
+            ),
+        },
+        {
+            "legal_moves": (0,),
+            "q_nyugyoku_target": SparseMoveValues(
+                moves=(MOVE_LABEL_SIZE - 1,),
+                values=(0.0,),
+            ),
+        },
+    ],
+    ids=["policy_normal", "policy_style", "q_normal_result", "q_nyugyoku"],
+)
+def test_training_sample_rejects_sparse_target_illegal_move(
+    kwargs: dict[str, object],
+) -> None:
+    sample = _make_sample(**cast(Any, kwargs))
     _assert_validation_raises(sample, "contains illegal moves")
 
 
-def test_training_sample_rejects_policy_style_target_illegal_move() -> None:
-    sample = _make_sample(
-        legal_moves=(0,),
-        policy_style_target=_policy_target((MOVE_LABEL_SIZE - 1,), (1.0,)),
-    )
-
-    _assert_validation_raises(sample, "contains illegal moves")
-
-
-def test_training_sample_rejects_q_normal_result_target_illegal_move() -> None:
-    sample = _make_sample(
-        legal_moves=(0,),
-        q_normal_result_target=_q_target((MOVE_LABEL_SIZE - 1,), (0.0,)),
-    )
-
-    _assert_validation_raises(sample, "contains illegal moves")
-
-
-def test_training_sample_rejects_q_nyugyoku_target_illegal_move() -> None:
-    sample = _make_sample(
-        legal_moves=(0,),
-        q_nyugyoku_target=_q_target((MOVE_LABEL_SIZE - 1,), (0.0,)),
-    )
-
-    _assert_validation_raises(sample, "contains illegal moves")
-
-
-def test_training_sample_rejects_policy_normal_target_duplicate_move() -> None:
-    sample = _make_sample(
-        policy_normal_target=_policy_target((0, 0), (0.5, 0.5)),
-    )
-
-    _assert_validation_raises(sample, "must not contain duplicates")
-
-
-def test_training_sample_rejects_policy_style_target_duplicate_move() -> None:
-    sample = _make_sample(
-        policy_style_target=_policy_target((0, 0), (0.5, 0.5)),
-    )
-
-    _assert_validation_raises(sample, "must not contain duplicates")
-
-
-def test_training_sample_rejects_q_normal_result_target_duplicate_move() -> None:
-    sample = _make_sample(
-        q_normal_result_target=_q_target((0, 0), (1.0, 1.0)),
-    )
-
-    _assert_validation_raises(sample, "must not contain duplicates")
-
-
-def test_training_sample_rejects_q_nyugyoku_target_duplicate_move() -> None:
-    sample = _make_sample(
-        q_nyugyoku_target=_q_target((0, 0), (1.0, 1.0)),
-    )
-
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {
+            "policy_normal_target": SparseMoveDistribution(
+                moves=(0, 0),
+                probs=(0.5, 0.5),
+            ),
+        },
+        {
+            "policy_style_target": SparseMoveDistribution(
+                moves=(0, 0),
+                probs=(0.5, 0.5),
+            ),
+        },
+        {
+            "q_normal_result_target": SparseMoveValues(
+                moves=(0, 0),
+                values=(1.0, 1.0),
+            ),
+        },
+        {
+            "q_nyugyoku_target": SparseMoveValues(
+                moves=(0, 0),
+                values=(1.0, 1.0),
+            ),
+        },
+    ],
+    ids=["policy_normal", "policy_style", "q_normal_result", "q_nyugyoku"],
+)
+def test_training_sample_rejects_sparse_target_duplicate_move(
+    kwargs: dict[str, object],
+) -> None:
+    sample = _make_sample(**cast(Any, kwargs))
     _assert_validation_raises(sample, "must not contain duplicates")
 
 
 @pytest.mark.parametrize(
     "sample",
     [
-        _make_sample(policy_normal_target=_policy_target((), ())),
-        _make_sample(policy_style_target=_policy_target((), ())),
-        _make_sample(q_normal_result_target=_q_target((), ())),
-        _make_sample(q_nyugyoku_target=_q_target((), ())),
+        _make_sample(policy_normal_target=SparseMoveDistribution(moves=(), probs=())),
+        _make_sample(policy_style_target=SparseMoveDistribution(moves=(), probs=())),
+        _make_sample(q_normal_result_target=SparseMoveValues(moves=(), values=())),
+        _make_sample(q_nyugyoku_target=SparseMoveValues(moves=(), values=())),
     ],
 )
 def test_training_sample_rejects_empty_sparse_target(sample: TrainingSample) -> None:
@@ -252,7 +270,7 @@ def test_training_sample_rejects_invalid_policy_probs(
     moves = tuple(range(len(probs)))
     sample = _make_sample(
         legal_moves=moves,
-        policy_normal_target=_policy_target(moves, probs),
+        policy_normal_target=SparseMoveDistribution(moves=moves, probs=probs),
     )
 
     _assert_validation_raises(sample, match)
@@ -272,7 +290,7 @@ def test_training_sample_rejects_invalid_q_values(
     match: str,
 ) -> None:
     sample = _make_sample(
-        q_normal_result_target=_q_target((0,), values),
+        q_normal_result_target=SparseMoveValues(moves=(0,), values=values),
     )
 
     _assert_validation_raises(sample, match)

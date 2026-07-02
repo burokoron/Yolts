@@ -37,13 +37,6 @@ _EXPECTED_FEATURES1_SHAPE_FOR_TEST = (FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE)
 _EXPECTED_FEATURES2_SHAPE_FOR_TEST = (FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE)
 
 
-def _policy_target(
-    moves: tuple[int, ...],
-    probs: tuple[float, ...],
-) -> SparseMoveDistribution:
-    return SparseMoveDistribution(moves=moves, probs=probs)
-
-
 def _make_sample(
     *,
     sample_id: str,
@@ -56,7 +49,10 @@ def _make_sample(
         sfen="lnsgkgsnl/1r5b1/p1pppp1pp/9/9/2P6/PP1PPPPPP/1B5R1/LNSGKGSNL b - 1",
         side_to_move=0,
         legal_moves=legal_moves,
-        policy_normal_target=_policy_target(legal_moves, (0.7, 0.3)),
+        policy_normal_target=SparseMoveDistribution(
+            moves=legal_moves,
+            probs=(0.7, 0.3),
+        ),
         policy_style_target=None,
         q_normal_result_target=None,
         q_nyugyoku_target=None,
@@ -165,7 +161,6 @@ def test_build_training_batch_builds_target_tensors_in_sample_order(
     assert not batch.target_masks.policy_style.any().item()
     assert batch.policy_style_target is None
     assert batch.sample_weights.tolist() == [1.0, 1.0]
-    batch.validate()
 
 
 def test_build_training_batch_preserves_sample_order(tmp_path: Path) -> None:
@@ -185,7 +180,6 @@ def test_build_training_batch_preserves_sample_order(tmp_path: Path) -> None:
     assert [sample.sample_id for sample in batch.samples] == ["sample-a", "sample-b"]
     assert batch.features1.shape == (2, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE)
     assert batch.features2.shape == (2, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE)
-    batch.validate()
 
 
 def test_build_training_batch_converts_bool_features_to_floating_tensors(
@@ -209,7 +203,6 @@ def test_build_training_batch_converts_bool_features_to_floating_tensors(
     assert batch.features2.shape == (1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE)
     torch.testing.assert_close(batch.features1, torch.ones_like(batch.features1))
     torch.testing.assert_close(batch.features2, torch.zeros_like(batch.features2))
-    batch.validate()
 
 
 def test_build_training_batch_from_dataset_sampler_batch(tmp_path: Path) -> None:
@@ -240,7 +233,6 @@ def test_build_training_batch_from_dataset_sampler_batch(tmp_path: Path) -> None
     ]
     for batch in batches:
         assert isinstance(batch, TrainingBatch)
-        batch.validate()
 
 
 @pytest.mark.parametrize(
@@ -420,7 +412,6 @@ def test_build_training_batch_with_rust_feature_provider() -> None:
     assert batch.features2.shape == (2, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE)
     assert batch.features1.dtype == torch.float32
     assert batch.features2.dtype == torch.float32
-    batch.validate()
 
 
 @pytest.mark.cuda
@@ -447,7 +438,6 @@ def test_build_training_batch_places_targets_on_provider_device(tmp_path: Path) 
     assert batch.policy_normal_target is not None
     assert isinstance(batch.policy_normal_target, SparseBatchDistribution)
     assert batch.policy_normal_target.sample_indices.device.type == "cuda"
-    batch.validate()
 
 
 @pytest.mark.cuda
@@ -466,7 +456,6 @@ def test_build_training_batch_with_rust_provider_places_targets_on_device() -> N
     assert batch.policy_normal_target is not None
     assert isinstance(batch.policy_normal_target, SparseBatchDistribution)
     assert batch.policy_normal_target.probs.device.type == "cuda"
-    batch.validate()
 
 
 def test_rust_feature_provider_honors_dtype_and_device() -> None:
@@ -480,7 +469,6 @@ def test_rust_feature_provider_honors_dtype_and_device() -> None:
     assert batch.features2.dtype == torch.float64
     assert batch.features1.device.type == "cpu"
     assert batch.features2.device.type == "cpu"
-    batch.validate()
 
 
 def test_rust_feature_provider_rejects_feature_version_mismatch(

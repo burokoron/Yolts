@@ -28,20 +28,6 @@ from tamanobori.versions import (
 )
 
 
-def policy_target(
-    moves: tuple[int, ...],
-    probs: tuple[float, ...],
-) -> SparseMoveDistribution:
-    return SparseMoveDistribution(moves=moves, probs=probs)
-
-
-def q_target(
-    moves: tuple[int, ...],
-    values: tuple[float, ...],
-) -> SparseMoveValues:
-    return SparseMoveValues(moves=moves, values=values)
-
-
 def make_training_sample(
     *,
     sample_id: str = "sample-1",
@@ -231,7 +217,10 @@ def toy_training_setup(
         make_training_sample(
             sample_id=f"sample-{index}",
             legal_moves=legal_moves,
-            policy_normal_target=policy_target(legal_moves, (0.7, 0.3)),
+            policy_normal_target=SparseMoveDistribution(
+                moves=legal_moves,
+                probs=(0.7, 0.3),
+            ),
         )
         for index in range(batch_size)
     ]
