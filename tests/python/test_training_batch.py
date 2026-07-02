@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 import torch
 
-from tamanobori.data import SparseMoveDistribution
+from tamanobori.data import SparseMoveDistribution, SparseMoveValues
+from tamanobori.training.batch import SparseBatchTarget
 from tamanobori.versions import (
     BOARD_SIZE,
     FEATURES1_NUM,
@@ -135,6 +138,85 @@ def test_training_batch_validate_rejects_feature_device_mismatch() -> None:
     batch = make_training_batch(features1, features2, samples)
 
     with pytest.raises(ValueError, match="features1 and features2 devices must match"):
+        batch.validate()
+
+
+@pytest.mark.parametrize(
+    ("field_name", "sparse_target"),
+    [
+        (
+            "policy_normal_target",
+            SparseBatchTarget(
+                sample_indices=torch.tensor([0, 0], dtype=torch.long),
+                moves=torch.tensor([0], dtype=torch.long),
+                target_values=torch.tensor([0.7, 0.3], dtype=torch.float32),
+            ),
+        ),
+        (
+            "q_normal_result_target",
+            SparseBatchTarget(
+                sample_indices=torch.tensor([0], dtype=torch.long),
+                moves=torch.tensor([0, 1], dtype=torch.long),
+                target_values=torch.tensor([1.0], dtype=torch.float32),
+            ),
+        ),
+    ],
+)
+def test_training_batch_validate_rejects_sparse_target_length_mismatch(
+    field_name: str,
+    sparse_target: SparseBatchTarget,
+) -> None:
+    _, _, features1, features2, samples = toy_training_setup()
+    batch = make_training_batch(features1, features2, samples)
+    batch = replace(batch, **{field_name: sparse_target})
+
+    with pytest.raises(
+        ValueError,
+        match=f"{field_name} sample_indices, moves, and target_values length mismatch",
+    ):
+        batch.validate()
+
+
+@pytest.mark.parametrize(
+    ("field_name", "dtype"),
+    [
+        ("policy_normal_target", torch.float64),
+        ("q_normal_result_target", torch.float64),
+    ],
+)
+def test_training_batch_validate_rejects_sparse_target_values_dtype(
+    field_name: str,
+    dtype: torch.dtype,
+) -> None:
+    legal_moves = (0, MOVE_LABEL_SIZE - 1)
+    if field_name == "policy_normal_target":
+        sample = make_training_sample(
+            legal_moves=legal_moves,
+            policy_normal_target=SparseMoveDistribution(
+                moves=legal_moves,
+                probs=(0.7, 0.3),
+            ),
+        )
+    else:
+        sample = make_training_sample(
+            legal_moves=legal_moves,
+            q_normal_result_target=SparseMoveValues(moves=(0,), values=(0.5,)),
+        )
+    features1 = torch.randn(1, FEATURES1_NUM, BOARD_SIZE, BOARD_SIZE)
+    features2 = torch.randn(1, FEATURES2_NUM, BOARD_SIZE, BOARD_SIZE)
+    batch = make_training_batch(features1, features2, [sample])
+    current_target = getattr(batch, field_name)
+    assert current_target is not None
+    bad_target = replace(
+        current_target,
+        target_values=current_target.target_values.to(dtype=dtype),
+    )
+    batch = replace(batch, **{field_name: bad_target})
+
+    with pytest.raises(
+        ValueError,
+        match=f"{field_name} target_values dtype must be float32",
+    ):
         batch.validate()
 
 

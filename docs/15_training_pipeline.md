@@ -976,7 +976,7 @@ rule_version
 
 ### 7.3 TrainingBatch
 
-現実装 v0 では、`tamanobori.training.TrainingBatch` を encoded feature と tensorized target の batch 境界として公開する。`features1` / `features2`、`samples`、`legal_move_mask`、各 head の sparse/dense target、`sample_weights`、`target_loss_weights`、`target_masks` を保持する。`SparseBatchDistribution` / `SparseBatchValues` は `sample_indices`、`moves`、`probs` / `values` のみを持ち、sample 有無は `TargetMasks` に一本化する。`build_training_batch` は `TrainingSampleBatch` と feature provider から `TrainingBatch` を構築する正本である。`build_training_batch_from_features(features1, features2, samples)` は encoded feature と validated sample から直接 `TrainingBatch` を構築する補助 API である。
+現実装 v0 では、`tamanobori.training.TrainingBatch` を encoded feature と tensorized target の batch 境界として公開する。`features1` / `features2`、`samples`、`legal_move_mask`、各 head の sparse/dense target、`sample_weights`、`target_loss_weights`、`target_masks` を保持する。tensorized sparse target は `SparseBatchTarget(sample_indices, moves, target_values)` に一本化する。policy head では `target_values` を確率として、q head では q target 値として読む。sample 有無は `TargetMasks` に一本化する。`build_training_batch` は `TrainingSampleBatch` と feature provider から `TrainingBatch` を構築する正本である。`build_training_batch_from_features(features1, features2, samples)` は encoded feature と validated sample から直接 `TrainingBatch` を構築する補助 API である。
 
 `TrainingBatch.validate()` は optimizer step 直前の lightweight structural check に限定し、feature の rank/shape/channel/floating dtype/device、target tensor の shape/dtype/device、mask の dtype/shape、weights の shape/dtype/device のみを検査する。feature finite、sample semantic、legal mask 再構築、policy/q/dense semantic、mask と target の深い整合は行わない。これらの semantic validation は JSONL 読込、`TrainingSample.validate()`、feature provider で担保する。`compute_training_loss(output, batch, config)` は `TrainingBatch` のみを受け取り、`batch.samples` と batch 内の tensorized target を直接使って loss を計算する。
 
@@ -992,10 +992,10 @@ class TrainingBatch:
     samples: tuple[TrainingSample, ...]
     legal_move_mask: torch.Tensor           # [B, MOVE_LABEL_SIZE]
 
-    policy_normal_target: SparseBatchDistribution | None
-    policy_style_target: SparseBatchDistribution | None
-    q_normal_result_target: SparseBatchValues | None
-    q_nyugyoku_target: SparseBatchValues | None
+    policy_normal_target: SparseBatchTarget | None
+    policy_style_target: SparseBatchTarget | None
+    q_normal_result_target: SparseBatchTarget | None
+    q_nyugyoku_target: SparseBatchTarget | None
     outcome_cause_target: torch.Tensor | None
     moves_left_target: torch.Tensor | None
 

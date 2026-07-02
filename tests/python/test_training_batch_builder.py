@@ -21,7 +21,7 @@ from tamanobori.training import (
     TrainingBatch,
     build_training_batch,
 )
-from tamanobori.training.batch import SparseBatchDistribution
+from tamanobori.training.batch import SparseBatchTarget
 from tamanobori.versions import (
     BOARD_SIZE,
     FEATURE_VERSION,
@@ -112,7 +112,7 @@ def _feature_root(tmp_path: Path) -> Path:
 
 
 def _assert_sparse_distribution_matches_sample(
-    batch_target: SparseBatchDistribution | None,
+    batch_target: SparseBatchTarget | None,
     *,
     sample_index: int,
     expected: SparseMoveDistribution,
@@ -123,7 +123,7 @@ def _assert_sparse_distribution_matches_sample(
     assert entries.any().item()
     assert batch_target.moves[entries].tolist() == list(expected.moves)
     torch.testing.assert_close(
-        batch_target.probs[entries],
+        batch_target.target_values[entries],
         torch.tensor(expected.probs, dtype=torch.float32),
     )
     assert target_mask[sample_index].item()
@@ -436,7 +436,7 @@ def test_build_training_batch_places_targets_on_provider_device(tmp_path: Path) 
     assert batch.sample_weights.device.type == "cuda"
     assert batch.target_masks.policy_normal.device.type == "cuda"
     assert batch.policy_normal_target is not None
-    assert isinstance(batch.policy_normal_target, SparseBatchDistribution)
+    assert isinstance(batch.policy_normal_target, SparseBatchTarget)
     assert batch.policy_normal_target.sample_indices.device.type == "cuda"
 
 
@@ -454,8 +454,8 @@ def test_build_training_batch_with_rust_provider_places_targets_on_device() -> N
     assert batch.features1.device.type == "cuda"
     assert batch.legal_move_mask.device.type == "cuda"
     assert batch.policy_normal_target is not None
-    assert isinstance(batch.policy_normal_target, SparseBatchDistribution)
-    assert batch.policy_normal_target.probs.device.type == "cuda"
+    assert isinstance(batch.policy_normal_target, SparseBatchTarget)
+    assert batch.policy_normal_target.target_values.device.type == "cuda"
 
 
 def test_rust_feature_provider_honors_dtype_and_device() -> None:

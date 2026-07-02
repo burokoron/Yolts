@@ -1,6 +1,5 @@
 from tamanobori.training.batch import (
-    SparseBatchDistribution,
-    SparseBatchValues,
+    SparseBatchTarget,
     TargetLossWeightsBatch,
     TargetMasks,
     TrainingBatch,
@@ -47,8 +46,7 @@ __all__ = [
     "LoadedTrainingCheckpoint",
     "NpzFeatureProvider",
     "RustFeatureProvider",
-    "SparseBatchDistribution",
-    "SparseBatchValues",
+    "SparseBatchTarget",
     "TargetLossWeightsBatch",
     "TargetMasks",
     "TrainingBatch",

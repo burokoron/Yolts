@@ -1375,16 +1375,18 @@ mini-batch では、target が欠損している head がある。
 
 そのため、head ごとに有効 sample mask を持つ。
 
+tensorized sparse target は `SparseBatchTarget(sample_indices, moves, target_values)` に一本化する。policy head では `target_values` を確率として、q head では q target 値として読む。
+
 ```python
 @dataclass
 class TrainingBatch:
     features: torch.Tensor
     legal_move_mask: torch.Tensor  # [B, MOVE_LABEL_SIZE]
 
-    policy_normal_target: SparseBatchDistribution | None
-    policy_style_target: SparseBatchDistribution | None
-    q_normal_result_target: SparseBatchValues | None
-    q_nyugyoku_target: SparseBatchValues | None
+    policy_normal_target: SparseBatchTarget | None
+    policy_style_target: SparseBatchTarget | None
+    q_normal_result_target: SparseBatchTarget | None
+    q_nyugyoku_target: SparseBatchTarget | None
     outcome_cause_target: torch.Tensor | None
     moves_left_target: torch.Tensor | None
 

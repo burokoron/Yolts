@@ -20,17 +20,10 @@ from tamanobori.versions import (
 
 
 @dataclass(frozen=True)
-class SparseBatchDistribution:
+class SparseBatchTarget:
     sample_indices: torch.Tensor
     moves: torch.Tensor
-    probs: torch.Tensor
-
-
-@dataclass(frozen=True)
-class SparseBatchValues:
-    sample_indices: torch.Tensor
-    moves: torch.Tensor
-    values: torch.Tensor
+    target_values: torch.Tensor
 
 
 @dataclass(frozen=True)
@@ -59,10 +52,10 @@ class TrainingBatch:
     features2: torch.Tensor
     samples: tuple[TrainingSample, ...]
     legal_move_mask: torch.Tensor
-    policy_normal_target: SparseBatchDistribution | None
-    policy_style_target: SparseBatchDistribution | None
-    q_normal_result_target: SparseBatchValues | None
-    q_nyugyoku_target: SparseBatchValues | None
+    policy_normal_target: SparseBatchTarget | None
+    policy_style_target: SparseBatchTarget | None
+    q_normal_result_target: SparseBatchTarget | None
+    q_nyugyoku_target: SparseBatchTarget | None
     outcome_cause_target: torch.Tensor | None
     moves_left_target: torch.Tensor | None
     sample_weights: torch.Tensor
@@ -117,22 +110,22 @@ class TrainingBatch:
         )
         _validate_target_masks(self.target_masks, batch_size=batch_size, device=device)
 
-        _validate_sparse_batch_distribution_structure(
+        _validate_sparse_batch_target_structure(
             self.policy_normal_target,
             device=device,
             field_name="policy_normal_target",
         )
-        _validate_sparse_batch_distribution_structure(
+        _validate_sparse_batch_target_structure(
             self.policy_style_target,
             device=device,
             field_name="policy_style_target",
         )
-        _validate_sparse_batch_values_structure(
+        _validate_sparse_batch_target_structure(
             self.q_normal_result_target,
             device=device,
             field_name="q_normal_result_target",
         )
-        _validate_sparse_batch_values_structure(
+        _validate_sparse_batch_target_structure(
             self.q_nyugyoku_target,
             device=device,
             field_name="q_nyugyoku_target",
@@ -173,24 +166,32 @@ def build_training_batch_from_features(
     for index, sample in enumerate(samples):
         legal_move_mask[index, list(sample.legal_moves)] = True
 
-    policy_normal_target, policy_normal_mask = _build_sparse_batch_distribution(
+    policy_normal_target, policy_normal_mask = _build_sparse_batch_target(
         samples,
-        target_getter=lambda sample: sample.policy_normal_target,
+        target_getter=lambda sample: _sparse_move_distribution_entries(
+            sample.policy_normal_target
+        ),
         device=device,
     )
-    policy_style_target, policy_style_mask = _build_sparse_batch_distribution(
+    policy_style_target, policy_style_mask = _build_sparse_batch_target(
         samples,
-        target_getter=lambda sample: sample.policy_style_target,
+        target_getter=lambda sample: _sparse_move_distribution_entries(
+            sample.policy_style_target
+        ),
         device=device,
     )
-    q_normal_result_target, q_normal_result_mask = _build_sparse_batch_values(
+    q_normal_result_target, q_normal_result_mask = _build_sparse_batch_target(
         samples,
-        target_getter=lambda sample: sample.q_normal_result_target,
+        target_getter=lambda sample: _sparse_move_values_entries(
+            sample.q_normal_result_target
+        ),
         device=device,
     )
-    q_nyugyoku_target, q_nyugyoku_mask = _build_sparse_batch_values(
+    q_nyugyoku_target, q_nyugyoku_mask = _build_sparse_batch_target(
         samples,
-        target_getter=lambda sample: sample.q_nyugyoku_target,
+        target_getter=lambda sample: _sparse_move_values_entries(
+            sample.q_nyugyoku_target
+        ),
         device=device,
     )
     outcome_cause_target, outcome_mask = _build_dense_target(
@@ -242,15 +243,30 @@ def build_training_batch_from_features(
     )
 
 
-def _collect_sparse_target_entries(
+def _sparse_move_distribution_entries(
+    target: SparseMoveDistribution | None,
+) -> tuple[tuple[int, ...], tuple[float, ...]] | None:
+    if target is None:
+        return None
+    return target.moves, target.probs
+
+
+def _sparse_move_values_entries(
+    target: SparseMoveValues | None,
+) -> tuple[tuple[int, ...], tuple[float, ...]] | None:
+    if target is None:
+        return None
+    return target.moves, target.values
+
+
+def _build_sparse_batch_target(
     samples: Sequence[TrainingSample],
     *,
     target_getter: Callable[
-        [TrainingSample], SparseMoveDistribution | SparseMoveValues | None
+        [TrainingSample], tuple[tuple[int, ...], tuple[float, ...]] | None
     ],
-    value_attr: str,
     device: torch.device,
-) -> tuple[torch.Tensor, list[int], list[int], list[float]]:
+) -> tuple[SparseBatchTarget | None, torch.Tensor]:
     batch_size = len(samples)
     target_mask = torch.zeros(batch_size, dtype=torch.bool, device=device)
     sample_indices_list: list[int] = []
@@ -258,78 +274,28 @@ def _collect_sparse_target_entries(
     values_list: list[float] = []
 
     for index, sample in enumerate(samples):
-        target = target_getter(sample)
-        if target is None:
+        entries = target_getter(sample)
+        if entries is None:
             continue
+        moves, values = entries
         target_mask[index] = True
-        target_values = getattr(target, value_attr)
-        for move, value in zip(target.moves, target_values, strict=True):
+        for move, value in zip(moves, values, strict=True):
             sample_indices_list.append(index)
             moves_list.append(move)
             values_list.append(value)
 
-    return target_mask, sample_indices_list, moves_list, values_list
-
-
-def _build_sparse_batch_distribution(
-    samples: Sequence[TrainingSample],
-    *,
-    target_getter: Callable[[TrainingSample], SparseMoveDistribution | None],
-    device: torch.device,
-) -> tuple[SparseBatchDistribution | None, torch.Tensor]:
-    target_mask, sample_indices_list, moves_list, probs_list = (
-        _collect_sparse_target_entries(
-            samples,
-            target_getter=target_getter,
-            value_attr="probs",
-            device=device,
-        )
-    )
-
     if not target_mask.any().item():
         return None, target_mask
 
     return (
-        SparseBatchDistribution(
+        SparseBatchTarget(
             sample_indices=torch.tensor(
                 sample_indices_list,
                 dtype=torch.long,
                 device=device,
             ),
             moves=torch.tensor(moves_list, dtype=torch.long, device=device),
-            probs=torch.tensor(probs_list, dtype=torch.float32, device=device),
-        ),
-        target_mask,
-    )
-
-
-def _build_sparse_batch_values(
-    samples: Sequence[TrainingSample],
-    *,
-    target_getter: Callable[[TrainingSample], SparseMoveValues | None],
-    device: torch.device,
-) -> tuple[SparseBatchValues | None, torch.Tensor]:
-    target_mask, sample_indices_list, moves_list, values_list = (
-        _collect_sparse_target_entries(
-            samples,
-            target_getter=target_getter,
-            value_attr="values",
-            device=device,
-        )
-    )
-
-    if not target_mask.any().item():
-        return None, target_mask
-
-    return (
-        SparseBatchValues(
-            sample_indices=torch.tensor(
-                sample_indices_list,
-                dtype=torch.long,
-                device=device,
-            ),
-            moves=torch.tensor(moves_list, dtype=torch.long, device=device),
-            values=torch.tensor(values_list, dtype=torch.float32, device=device),
+            target_values=torch.tensor(values_list, dtype=torch.float32, device=device),
         ),
         target_mask,
     )
@@ -494,8 +460,8 @@ def _validate_legal_move_mask_structure(
         raise ValueError(msg)
 
 
-def _validate_sparse_batch_distribution_structure(
-    target: SparseBatchDistribution | None,
+def _validate_sparse_batch_target_structure(
+    target: SparseBatchTarget | None,
     *,
     device: torch.device,
     field_name: str,
@@ -504,50 +470,14 @@ def _validate_sparse_batch_distribution_structure(
         return
 
     entry_count = target.sample_indices.numel()
-    if target.moves.shape != (entry_count,) or target.probs.shape != (entry_count,):
-        indices_count = target.sample_indices.numel()
-        moves_count = target.moves.numel()
-        probs_count = target.probs.numel()
-        msg = (
-            f"{field_name} sample_indices, moves, and probs length mismatch: "
-            f"{indices_count}, {moves_count}, {probs_count}"
-        )
-        raise ValueError(msg)
-
-    if target.sample_indices.dtype != torch.long or target.moves.dtype != torch.long:
-        msg = f"{field_name} sample_indices and moves dtype must be long"
-        raise ValueError(msg)
-
-    if target.probs.dtype != torch.float32:
-        msg = f"{field_name} probs dtype must be float32, got {target.probs.dtype}"
-        raise ValueError(msg)
-
-    for tensor_name, tensor in (
-        ("sample_indices", target.sample_indices),
-        ("moves", target.moves),
-        ("probs", target.probs),
+    if target.moves.shape != (entry_count,) or target.target_values.shape != (
+        entry_count,
     ):
-        _validate_batch_tensor_device(
-            tensor, device=device, name=f"{field_name}.{tensor_name}"
-        )
-
-
-def _validate_sparse_batch_values_structure(
-    target: SparseBatchValues | None,
-    *,
-    device: torch.device,
-    field_name: str,
-) -> None:
-    if target is None:
-        return
-
-    entry_count = target.sample_indices.numel()
-    if target.moves.shape != (entry_count,) or target.values.shape != (entry_count,):
         indices_count = target.sample_indices.numel()
         moves_count = target.moves.numel()
-        values_count = target.values.numel()
+        values_count = target.target_values.numel()
         msg = (
-            f"{field_name} sample_indices, moves, and values length mismatch: "
+            f"{field_name} sample_indices, moves, and target_values length mismatch: "
             f"{indices_count}, {moves_count}, {values_count}"
         )
         raise ValueError(msg)
@@ -556,14 +486,17 @@ def _validate_sparse_batch_values_structure(
         msg = f"{field_name} sample_indices and moves dtype must be long"
         raise ValueError(msg)
 
-    if target.values.dtype != torch.float32:
-        msg = f"{field_name} values dtype must be float32, got {target.values.dtype}"
+    if target.target_values.dtype != torch.float32:
+        msg = (
+            f"{field_name} target_values dtype must be float32, "
+            f"got {target.target_values.dtype}"
+        )
         raise ValueError(msg)
 
     for tensor_name, tensor in (
         ("sample_indices", target.sample_indices),
         ("moves", target.moves),
-        ("values", target.values),
+        ("target_values", target.target_values),
     ):
         _validate_batch_tensor_device(
             tensor, device=device, name=f"{field_name}.{tensor_name}"

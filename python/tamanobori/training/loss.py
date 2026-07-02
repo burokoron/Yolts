@@ -10,11 +10,7 @@ import torch.nn.functional as F
 
 from tamanobori.data import TrainingSample
 from tamanobori.network.output import NetworkOutput, NetworkOutputShape
-from tamanobori.training.batch import (
-    SparseBatchDistribution,
-    SparseBatchValues,
-    TrainingBatch,
-)
+from tamanobori.training.batch import SparseBatchTarget, TrainingBatch
 
 
 @dataclass(frozen=True)
@@ -237,7 +233,7 @@ def _aggregate_sparse_entry_losses(
 def _compute_policy_head_loss(
     logits: torch.Tensor,
     legal_move_mask: torch.Tensor,
-    target: SparseBatchDistribution | None,
+    target: SparseBatchTarget | None,
     target_mask: torch.Tensor,
     per_sample_weights: torch.Tensor,
     *,
@@ -250,7 +246,7 @@ def _compute_policy_head_loss(
     masked_logits = logits.masked_fill(~legal_move_mask, float("-inf"))
     log_probs = F.log_softmax(masked_logits, dim=-1)
     gathered_log_probs = log_probs[target.sample_indices, target.moves]
-    entry_losses = -(target.probs * gathered_log_probs)
+    entry_losses = -(target.target_values * gathered_log_probs)
     per_sample_losses = _aggregate_sparse_entry_losses(
         target.sample_indices,
         entry_losses,
@@ -266,7 +262,7 @@ def _compute_policy_head_loss(
 
 def _compute_q_head_loss(
     q_raw: torch.Tensor,
-    target: SparseBatchValues | None,
+    target: SparseBatchTarget | None,
     target_mask: torch.Tensor,
     per_sample_weights: torch.Tensor,
     *,
@@ -277,7 +273,7 @@ def _compute_q_head_loss(
 
     batch_size = q_raw.shape[0]
     q_pred = torch.tanh(q_raw[target.sample_indices, target.moves])
-    entry_losses = F.smooth_l1_loss(q_pred, target.values, reduction="none")
+    entry_losses = F.smooth_l1_loss(q_pred, target.target_values, reduction="none")
     per_sample_losses = _aggregate_sparse_entry_losses(
         target.sample_indices,
         entry_losses,
