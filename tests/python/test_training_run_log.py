@@ -52,6 +52,7 @@ def _epoch_step(
     mode_counts: dict[str, int] | None = None,
     outcome_counts: dict[str, int] | None = None,
     start_position_source_counts: dict[str, int] | None = None,
+    tag_counts: dict[str, int] | None = None,
     result: TrainingStepResult | None = None,
 ) -> TrainingEpochStepResult:
     return TrainingEpochStepResult(
@@ -64,6 +65,7 @@ def _epoch_step(
         outcome_counts=outcome_counts or {"missing": num_samples},
         start_position_source_counts=start_position_source_counts
         or {"initial": num_samples},
+        tag_counts=tag_counts or {},
         result=result or _step_metrics(total=1.0 + global_step),
     )
 
@@ -149,6 +151,52 @@ def test_build_training_run_log_creates_loss_and_batch_ratio_metrics() -> None:
     assert math.isclose(
         log.metrics["batch/start_position_source_ratio/missing"][0][1],
         1 / 3,
+        rel_tol=0.0,
+        abs_tol=1e-9,
+    )
+
+
+def test_build_training_run_log_emits_tag_ratio_metrics() -> None:
+    epoch_result = _epoch_result(
+        _epoch_step(
+            global_step=0,
+            num_samples=2,
+            source_counts={"selfplay": 2},
+            tag_counts={"boost": 1, "opening": 1},
+        ),
+        _epoch_step(
+            global_step=1,
+            num_samples=1,
+            source_counts={"selfplay": 1},
+            tag_counts={"boost": 2},
+        ),
+    )
+
+    log = build_training_run_log(
+        training_run_id="run-1",
+        config_id="config-1",
+        phase_id="phase-1",
+        start_time="2026-07-03T00:00:00Z",
+        epoch_results=(epoch_result,),
+    )
+
+    total_seen_samples = 3
+    merged_boost_count = 3
+    merged_opening_count = 1
+    ratio_step = 1
+
+    assert log.total_seen_samples == total_seen_samples
+    assert log.metrics["batch/tag_ratio/boost"][0][0] == ratio_step
+    assert math.isclose(
+        log.metrics["batch/tag_ratio/boost"][0][1],
+        merged_boost_count / total_seen_samples,
+        rel_tol=0.0,
+        abs_tol=1e-9,
+    )
+    assert log.metrics["batch/tag_ratio/opening"][0][0] == ratio_step
+    assert math.isclose(
+        log.metrics["batch/tag_ratio/opening"][0][1],
+        merged_opening_count / total_seen_samples,
         rel_tol=0.0,
         abs_tol=1e-9,
     )

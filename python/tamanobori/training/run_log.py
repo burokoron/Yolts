@@ -39,6 +39,7 @@ _COUNT_FIELD_NAMES = (
     "mode_counts",
     "outcome_counts",
     "start_position_source_counts",
+    "tag_counts",
 )
 
 
@@ -308,6 +309,7 @@ def _append_ratio_metrics(
         ("mode_counts", "batch/mode_ratio"),
         ("outcome_counts", "batch/outcome_ratio"),
         ("start_position_source_counts", "batch/start_position_source_ratio"),
+        ("tag_counts", "batch/tag_ratio"),
     )
     for field_name, metric_prefix in ratio_specs:
         for key, count in sorted(merged_counts[field_name].items()):

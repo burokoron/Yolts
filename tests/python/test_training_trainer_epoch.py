@@ -57,6 +57,7 @@ def _mixed_batch_summary_samples() -> tuple[TrainingSample, ...]:
             source="selfplay",
             mode_id="normal",
             start_position_source="initial",
+            tags=("boost", "opening"),
         ),
         replace(
             make_training_sample(
@@ -68,6 +69,7 @@ def _mixed_batch_summary_samples() -> tuple[TrainingSample, ...]:
             mode_id=None,
             outcome_cause_target=None,
             start_position_source=None,
+            tags=(),
         ),
     )
 
@@ -158,11 +160,13 @@ def test_train_one_epoch_records_batch_summaries_per_step() -> None:
     assert first_step.mode_counts == {"normal": 1}
     assert first_step.outcome_counts == {"win_normal": 1}
     assert first_step.start_position_source_counts == {"initial": 1}
+    assert first_step.tag_counts == {"boost": 1, "opening": 1}
 
     assert second_step.source_counts == {"reanalyse": 1}
     assert second_step.mode_counts == {"missing": 1}
     assert second_step.outcome_counts == {"missing": 1}
     assert second_step.start_position_source_counts == {"missing": 1}
+    assert second_step.tag_counts == {}
 
 
 def test_train_one_epoch_honors_initial_global_step() -> None:

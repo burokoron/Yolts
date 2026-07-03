@@ -74,6 +74,7 @@ class TrainingEpochStepResult:
     mode_counts: dict[str, int]
     outcome_counts: dict[str, int]
     start_position_source_counts: dict[str, int]
+    tag_counts: dict[str, int]
     result: TrainingStepResult
 
 
@@ -206,6 +207,7 @@ def train_one_epoch(
                 start_position_source_counts=batch_summary[
                     "start_position_source_counts"
                 ],
+                tag_counts=batch_summary["tag_counts"],
                 result=result,
             )
         )
@@ -335,11 +337,15 @@ def _summarize_sample_batch(
         )
         for sample in samples
     )
+    tag_counts: Counter[str] = Counter()
+    for sample in samples:
+        tag_counts.update(sample.tags)
     return {
         "source_counts": dict(source_counts),
         "mode_counts": dict(mode_counts),
         "outcome_counts": dict(outcome_counts),
         "start_position_source_counts": dict(start_position_source_counts),
+        "tag_counts": dict(tag_counts),
     }
 
 
