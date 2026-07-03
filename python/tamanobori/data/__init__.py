@@ -7,6 +7,7 @@ from tamanobori.data.dataset_registry import (
     write_dataset_registry_json,
 )
 from tamanobori.data.dataset_sampler import (
+    DatasetMixConfig,
     DatasetSampler,
     DatasetSamplerConfig,
     TrainingSampleBatch,
@@ -32,6 +33,7 @@ from tamanobori.data.training_sample_shard import (
 
 __all__ = [
     "DatasetRegistryEntry",
+    "DatasetMixConfig",
     "DatasetSampler",
     "DatasetSamplerConfig",
     "SparseMoveDistribution",

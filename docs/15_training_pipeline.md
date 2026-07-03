@@ -548,6 +548,10 @@ weight は、dataset に入れる比率ではなく mini-batch sampling の比�
 
 保存済み dataset の raw count は変更しない。
 
+現実装 v0 では、`tamanobori.data.DatasetMixConfig` と `DatasetSamplerConfig.mix_config` が正本である。v0 が実装するのは `source_weights` / `mode_weights` / `outcome_weights` / `start_position_source_weights` と `epoch_size` に基づく deterministic weighted sampling with replacement のみである。`tag_weights`、同一 `source_game_id` 抑制、同一 start position 抑制、duplicate position 抑制、strict category quota、`min_reanalyse_quality`、`prefer_recent_selfplay`、`recent_checkpoint_half_life`、`oversample_*` は未実装であり、後続コミットで独立に追加する。
+
+`mode_id` / `outcome_cause_target` / `start_position_source` が `None` の sample は予約 category key `"__missing__"` として扱う。`mode_id` / `start_position_source` に `"__missing__"` を保存することはできない。`"missing"` など通常の文字列値は `None` と別 category として扱う。`outcome_cause_target` が非 `None` のときは `OUTCOME_CAUSE_ORDER` の class 名を key に使う。未指定 category key の重みは `1.0`、`0.0` は sampling 対象から除外する。`sample.sample_weight` は loss 用 weight のままで、sampling weight には掛けない。`epoch_size` 未指定時の既定値は weight filter 前の `len(samples)` であり、eligible sample 数ではない。
+
 ### 4.4 TrainerConfig
 
 trainer 設定は、以下の構造体相当で管理する。
@@ -737,12 +741,13 @@ split_training_dataset
 **DatasetSampler**
 
 ```text
+DatasetMixConfig
 DatasetSamplerConfig
 TrainingSampleBatch
 DatasetSampler
 ```
 
-`DatasetSampler(samples, config)` は split 後の `train_samples` / `validation_samples` などの sample sequence を受け取り、`iter_epoch(epoch=0)` で `TrainingSampleBatch` を返す。`shuffle=True` の順序は `seed + epoch + sample_id + original_index` から作る安定 hash sort とする。`drop_last` で端数 batch の扱いを制御する。`batch_size <= 0`、空 samples、`epoch < 0` は `ValueError` にする。`drop_last=True` かつ `len(samples) < batch_size` のときは full batch を 1 つも作れないため、`iter_epoch` 呼び出し時に `ValueError` にする。
+`DatasetSampler(samples, config)` は split 後の `train_samples` / `validation_samples` などの sample sequence を受け取り、`iter_epoch(epoch=0)` で `TrainingSampleBatch` を返す。`mix_config is None` のときは既存挙動を維持する。`shuffle=True` の順序は `seed + epoch + sample_id + original_index` から作る安定 hash sort とする。`mix_config` 指定時は category weight の積で有効重みを計算し、`seed + epoch + draw_index` による deterministic weighted sampling with replacement で 1 epoch 分の index 列を生成する。weighted mode では `shuffle` は参照せず、常に with-replacement sampling を行う。`shuffle=False` と `mix_config` の同時指定は `ValueError` にする。`epoch_size` 未指定時は weight filter 前の `len(samples)`、`epoch_size <= 0`、非有限/負の category weight、全 sample の有効重み 0 は `ValueError` にする。`drop_last` で端数 batch の扱いを制御する。`batch_size <= 0`、空 samples、`epoch < 0` は `ValueError` にする。`drop_last=True` かつ epoch 内 sample 数 `< batch_size` のときは full batch を 1 つも作れないため、`iter_epoch` 呼び出し時に `ValueError` にする。weighted mode では epoch 内 sample 数は `epoch_size`（未指定時は `len(samples)`）であり、replacement により同一 sample の重複 draw を許容する。
 
 `TrainingSampleBatch.batch_index` は epoch 内で 0 から始まる。optimizer step などの global index は呼び出し側が `epoch * batches_per_epoch + batch_index` などで組み立てる。`TrainingStepResult` には epoch・batch_index・global_step を含めない。
 
@@ -752,9 +757,9 @@ trainer 接続 v0 は `train_one_sample_batch(network, optimizer, sample_batch, 
 
 epoch 実行と `TrainingRunLog` v0 の接続は `train_one_epoch_with_run_log(network, optimizer, sampler, feature_provider, *, training_run_id, config_id, phase_id, start_time, run_log_path, epoch=0, initial_global_step=0, config=None, end_time=None, input_checkpoint_id=None, output_checkpoint_ids=(), dataset_ids=(), warnings=(), errors=())` として公開する。`train_one_epoch` を実行し、成功時だけ `build_training_run_log` と `write_training_run_log_json` で JSON artifact を保存する。返り値は `TrainingRunResult(epoch_result, run_log, run_log_path)`。`run_log_path` の親ディレクトリは helper 側で作成する。training 中の例外では log を書かない。training 成功後の log 書き込み失敗は例外を伝播し、optimizer step は rollback しない。`start_time` / `end_time` は caller が渡す文字列をそのまま保存し、自動時刻生成は入れない。output checkpoint の保存や ID 生成は caller が `output_checkpoint_ids` を渡すだけにする。
 
-training checkpoint v0 は `save_training_checkpoint` / `load_training_checkpoint` で network + optimizer state + metadata（`optimizer_step` を resume cursor として）の保存・復元まで対応する。保存・読み込みの双方で `optimizer_step >= 0` を検査する。epoch 境界の再開は `resume_training_epoch(loaded_checkpoint, optimizer, sampler, feature_provider, *, epoch=0, config=None)` が正本である。`loaded_checkpoint.network` を学習対象とし、epoch 実行前に `optimizer.load_state_dict(loaded_checkpoint.optimizer_state_dict)` を呼び、`train_one_epoch(..., initial_global_step=loaded_checkpoint.metadata.optimizer_step)` へ委譲する。`TrainingEpochResult.next_global_step` は次回 `save_training_checkpoint` の `CheckpointMetadata.optimizer_step` に使う。optimizer class / hyperparameter の作成は呼び出し側の責務とし、`loaded_checkpoint.network.parameters()` に紐づけた optimizer を渡す。`load_state_dict` 前に optimizer の `param_groups` がその network の `Parameter` と同一順序で一致することを検査し、不一致は `ValueError` とする。`load_state_dict` の失敗はそのまま伝播する。`resume_training_epoch` では network / config / version 検査を再実装せず、既存 `load_training_checkpoint` を正本とする。`LoadedTrainingCheckpoint` を直接構築する経路への防御として、`optimizer_step` のみ再検査する。既存の `save_network_checkpoint` / `load_network_checkpoint` は互換維持。scheduler / EMA / quarantine log / dataset cursor の途中再開、source/mode weighting は後続コミットで扱う。
+training checkpoint v0 は `save_training_checkpoint` / `load_training_checkpoint` で network + optimizer state + metadata（`optimizer_step` を resume cursor として）の保存・復元まで対応する。保存・読み込みの双方で `optimizer_step >= 0` を検査する。epoch 境界の再開は `resume_training_epoch(loaded_checkpoint, optimizer, sampler, feature_provider, *, epoch=0, config=None)` が正本である。`loaded_checkpoint.network` を学習対象とし、epoch 実行前に `optimizer.load_state_dict(loaded_checkpoint.optimizer_state_dict)` を呼び、`train_one_epoch(..., initial_global_step=loaded_checkpoint.metadata.optimizer_step)` へ委譲する。`TrainingEpochResult.next_global_step` は次回 `save_training_checkpoint` の `CheckpointMetadata.optimizer_step` に使う。optimizer class / hyperparameter の作成は呼び出し側の責務とし、`loaded_checkpoint.network.parameters()` に紐づけた optimizer を渡す。`load_state_dict` 前に optimizer の `param_groups` がその network の `Parameter` と同一順序で一致することを検査し、不一致は `ValueError` とする。`load_state_dict` の失敗はそのまま伝播する。`resume_training_epoch` では network / config / version 検査を再実装せず、既存 `load_training_checkpoint` を正本とする。`LoadedTrainingCheckpoint` を直接構築する経路への防御として、`optimizer_step` のみ再検査する。既存の `save_network_checkpoint` / `load_network_checkpoint` は互換維持。scheduler / EMA / quarantine log / dataset cursor の途中再開、同一 game 抑制、strict category quota は後続コミットで扱う。
 
-v0 はまだ source/mode/outcome weighting、同一 game 抑制ではない。tensorized target は `build_training_batch` で構築し、`train_one_batch` 直前の lightweight `TrainingBatch.validate()` と `compute_training_loss(output, batch, config)` で使用する。SFEN からの training-time feature encode は PyO3/maturin 正本で接続済みである。
+`DatasetSampler` の source/mode/outcome/start_position_source weighted sampling v0 は接続済みである。同一 game 抑制、tag weighting、strict quota は未実装のままである。tensorized target は `build_training_batch` で構築し、`train_one_batch` 直前の lightweight `TrainingBatch.validate()` と `compute_training_loss(output, batch, config)` で使用する。SFEN からの training-time feature encode は PyO3/maturin 正本で接続済みである。
 
 **Training-time feature encoder / TrainingBatch builder**
 
