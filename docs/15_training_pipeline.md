@@ -548,9 +548,9 @@ weight は、dataset に入れる比率ではなく mini-batch sampling の比�
 
 保存済み dataset の raw count は変更しない。
 
-現実装 v0 では、`tamanobori.data.DatasetMixConfig` と `DatasetSamplerConfig.mix_config` が正本である。v0 が実装するのは `source_weights` / `mode_weights` / `outcome_weights` / `start_position_source_weights` と `epoch_size` に基づく deterministic weighted sampling with replacement のみである。`tag_weights`、同一 `source_game_id` 抑制、同一 start position 抑制、duplicate position 抑制、strict category quota、`min_reanalyse_quality`、`prefer_recent_selfplay`、`recent_checkpoint_half_life`、`oversample_*` は未実装であり、後続コミットで独立に追加する。
+現実装 v0 では、`tamanobori.data.DatasetMixConfig` と `DatasetSamplerConfig.mix_config` が正本である。v0 が実装するのは `source_weights` / `mode_weights` / `outcome_weights` / `start_position_source_weights` / `tag_weights` と `epoch_size` に基づく deterministic weighted sampling with replacement のみである。同一 `source_game_id` 抑制、同一 start position 抑制、duplicate position 抑制、strict category quota、`min_reanalyse_quality`、`prefer_recent_selfplay`、`recent_checkpoint_half_life`、`oversample_*` は未実装であり、後続コミットで独立に追加する。
 
-`mode_id` / `outcome_cause_target` / `start_position_source` が `None` の sample は予約 category key `"__missing__"` として扱う。`mode_id` / `start_position_source` に `"__missing__"` を保存することはできない。`"missing"` など通常の文字列値は `None` と別 category として扱う。`outcome_cause_target` が非 `None` のときは `OUTCOME_CAUSE_ORDER` の class 名を key に使う。未指定 category key の重みは `1.0`、`0.0` は sampling 対象から除外する。`sample.sample_weight` は loss 用 weight のままで、sampling weight には掛けない。`epoch_size` 未指定時の既定値は weight filter 前の `len(samples)` であり、eligible sample 数ではない。
+`mode_id` / `outcome_cause_target` / `start_position_source` が `None` の sample は予約 category key `"__missing__"` として扱う。`mode_id` / `start_position_source` に `"__missing__"` を保存することはできない。`"missing"` など通常の文字列値は `None` と別 category として扱う。`outcome_cause_target` が非 `None` のときは `OUTCOME_CAUSE_ORDER` の class 名を key に使う。未指定 category key の重みは `1.0`、`0.0` は sampling 対象から除外する。`tag_weights` の key namespace は上記 category key や `"__missing__"` 予約と独立する。`tags` が空の sample の tag weight は `1.0`、複数 tag を持つ sample では指定済み tag weight の積を掛ける。同一 tag が `tags` に複数回含まれる場合は、その出現回数だけ積を掛ける（重複排除は行わない）。`sample.sample_weight` は loss 用 weight のままで、sampling weight には掛けない。`epoch_size` 未指定時の既定値は weight filter 前の `len(samples)` であり、eligible sample 数ではない。
 
 ### 4.4 TrainerConfig
 

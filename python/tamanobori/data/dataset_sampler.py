@@ -18,6 +18,7 @@ class DatasetMixConfig:
     mode_weights: dict[str, float] = field(default_factory=dict)
     outcome_weights: dict[str, float] = field(default_factory=dict)
     start_position_source_weights: dict[str, float] = field(default_factory=dict)
+    tag_weights: dict[str, float] = field(default_factory=dict)
     epoch_size: int | None = None
 
 
@@ -85,6 +86,10 @@ class DatasetSampler:
         _validate_category_weights(
             mix_config.start_position_source_weights,
             field_name="start_position_source_weights",
+        )
+        _validate_category_weights(
+            mix_config.tag_weights,
+            field_name="tag_weights",
         )
 
         epoch_size = mix_config.epoch_size
@@ -198,6 +203,13 @@ def _category_weight(weights: Mapping[str, float], key: str) -> float:
     return weights.get(key, 1.0)
 
 
+def _tag_weight(weights: Mapping[str, float], tags: tuple[str, ...]) -> float:
+    weight = 1.0
+    for tag in tags:
+        weight *= _category_weight(weights, tag)
+    return weight
+
+
 def _reject_reserved_category_value(value: str, *, field_name: str) -> None:
     if value == _MISSING_CATEGORY_KEY:
         msg = (
@@ -255,6 +267,7 @@ def _sample_effective_weight(
         mix_config.start_position_source_weights,
         _start_position_source_category_key(sample.start_position_source),
     )
+    weight *= _tag_weight(mix_config.tag_weights, sample.tags)
     return weight
 
 

@@ -26,6 +26,7 @@ def _make_sample(
     outcome_cause_target: int | None = None,
     start_position_source: str | None = "initial",
     sample_weight: float = 1.0,
+    tags: tuple[str, ...] = ("normal_mode",),
 ) -> TrainingSample:
     return TrainingSample(
         sample_id=sample_id,
@@ -54,7 +55,7 @@ def _make_sample(
         mode_id=mode_id,
         target_policy_head="normal",
         start_position_source=start_position_source,
-        tags=("normal_mode",),
+        tags=tags,
     )
 
 
@@ -518,6 +519,239 @@ def test_rejects_all_zero_effective_weights() -> None:
                 ),
             ),
         )
+
+
+def test_zero_tag_weight_excludes_matching_samples() -> None:
+    samples = (
+        _make_sample(sample_id="tagged", tags=("boost",)),
+        _make_sample(sample_id="untagged", tags=()),
+    )
+    sampler = DatasetSampler(
+        samples,
+        DatasetSamplerConfig(
+            batch_size=2,
+            seed=0,
+            mix_config=DatasetMixConfig(
+                tag_weights={"boost": 0.0},
+                epoch_size=6,
+            ),
+        ),
+    )
+
+    drawn_ids = [
+        sample.sample_id
+        for batch in sampler.iter_epoch(epoch=0)
+        for sample in batch.samples
+    ]
+
+    assert drawn_ids == ["untagged"] * 6
+
+
+def test_empty_tags_use_default_tag_weight() -> None:
+    tagged_samples = (
+        _make_sample(sample_id="target", tags=("boost",)),
+        _make_sample(sample_id="other", tags=()),
+    )
+    reference_samples = (
+        _make_sample(sample_id="target", tags=("weighted",)),
+        _make_sample(sample_id="other", tags=()),
+    )
+    batch_size = 1
+    seed = 0
+    epoch_size = 20
+
+    tagged_order = [
+        sample.sample_id
+        for batch in DatasetSampler(
+            tagged_samples,
+            DatasetSamplerConfig(
+                batch_size=batch_size,
+                seed=seed,
+                mix_config=DatasetMixConfig(
+                    tag_weights={"boost": 2.0},
+                    epoch_size=epoch_size,
+                ),
+            ),
+        ).iter_epoch(epoch=0)
+        for sample in batch.samples
+    ]
+    reference_order = [
+        sample.sample_id
+        for batch in DatasetSampler(
+            reference_samples,
+            DatasetSamplerConfig(
+                batch_size=batch_size,
+                seed=seed,
+                mix_config=DatasetMixConfig(
+                    tag_weights={"weighted": 2.0},
+                    epoch_size=epoch_size,
+                ),
+            ),
+        ).iter_epoch(epoch=0)
+        for sample in batch.samples
+    ]
+
+    assert tagged_order == reference_order
+
+
+def test_duplicate_tag_weights_multiply_per_occurrence() -> None:
+    duplicate_samples = (
+        _make_sample(sample_id="target", tags=("boost", "boost")),
+        _make_sample(sample_id="other", tags=()),
+    )
+    reference_samples = (
+        _make_sample(sample_id="target", tags=("quad",)),
+        _make_sample(sample_id="other", tags=()),
+    )
+    batch_size = 1
+    seed = 0
+    epoch_size = 20
+
+    duplicate_order = [
+        sample.sample_id
+        for batch in DatasetSampler(
+            duplicate_samples,
+            DatasetSamplerConfig(
+                batch_size=batch_size,
+                seed=seed,
+                mix_config=DatasetMixConfig(
+                    tag_weights={"boost": 2.0},
+                    epoch_size=epoch_size,
+                ),
+            ),
+        ).iter_epoch(epoch=0)
+        for sample in batch.samples
+    ]
+    reference_order = [
+        sample.sample_id
+        for batch in DatasetSampler(
+            reference_samples,
+            DatasetSamplerConfig(
+                batch_size=batch_size,
+                seed=seed,
+                mix_config=DatasetMixConfig(
+                    tag_weights={"quad": 4.0},
+                    epoch_size=epoch_size,
+                ),
+            ),
+        ).iter_epoch(epoch=0)
+        for sample in batch.samples
+    ]
+
+    assert duplicate_order == reference_order
+
+
+def test_multiple_tag_weights_are_multiplied() -> None:
+    product_samples = (
+        _make_sample(sample_id="target", tags=("tag_a", "tag_b")),
+        _make_sample(sample_id="other", tags=()),
+    )
+    reference_samples = (
+        _make_sample(sample_id="target", tags=("combined",)),
+        _make_sample(sample_id="other", tags=()),
+    )
+    batch_size = 1
+    seed = 0
+    epoch_size = 20
+
+    product_order = [
+        sample.sample_id
+        for batch in DatasetSampler(
+            product_samples,
+            DatasetSamplerConfig(
+                batch_size=batch_size,
+                seed=seed,
+                mix_config=DatasetMixConfig(
+                    tag_weights={"tag_a": 2.0, "tag_b": 3.0},
+                    epoch_size=epoch_size,
+                ),
+            ),
+        ).iter_epoch(epoch=0)
+        for sample in batch.samples
+    ]
+    reference_order = [
+        sample.sample_id
+        for batch in DatasetSampler(
+            reference_samples,
+            DatasetSamplerConfig(
+                batch_size=batch_size,
+                seed=seed,
+                mix_config=DatasetMixConfig(
+                    tag_weights={"combined": 6.0},
+                    epoch_size=epoch_size,
+                ),
+            ),
+        ).iter_epoch(epoch=0)
+        for sample in batch.samples
+    ]
+
+    assert product_order == reference_order
+
+
+@pytest.mark.parametrize("invalid_weight", [-1.0, float("nan"), float("inf")])
+def test_rejects_invalid_tag_weights(invalid_weight: float) -> None:
+    with pytest.raises(ValueError, match="must be a finite non-negative float"):
+        DatasetSampler(
+            _samples(3),
+            DatasetSamplerConfig(
+                batch_size=2,
+                mix_config=DatasetMixConfig(
+                    tag_weights={"boost": invalid_weight},
+                ),
+            ),
+        )
+
+
+def test_tag_weights_combine_with_category_weights() -> None:
+    combined_samples = (
+        _make_sample(
+            sample_id="target",
+            source="selfplay",
+            tags=("boost",),
+        ),
+        _make_sample(sample_id="other", source="teacher_search", tags=()),
+    )
+    reference_samples = (
+        _make_sample(sample_id="target", source="selfplay", tags=()),
+        _make_sample(sample_id="other", source="teacher_search", tags=()),
+    )
+    batch_size = 1
+    seed = 0
+    epoch_size = 20
+
+    combined_order = [
+        sample.sample_id
+        for batch in DatasetSampler(
+            combined_samples,
+            DatasetSamplerConfig(
+                batch_size=batch_size,
+                seed=seed,
+                mix_config=DatasetMixConfig(
+                    source_weights={"selfplay": 2.0},
+                    tag_weights={"boost": 3.0},
+                    epoch_size=epoch_size,
+                ),
+            ),
+        ).iter_epoch(epoch=0)
+        for sample in batch.samples
+    ]
+    reference_order = [
+        sample.sample_id
+        for batch in DatasetSampler(
+            reference_samples,
+            DatasetSamplerConfig(
+                batch_size=batch_size,
+                seed=seed,
+                mix_config=DatasetMixConfig(
+                    source_weights={"selfplay": 6.0},
+                    epoch_size=epoch_size,
+                ),
+            ),
+        ).iter_epoch(epoch=0)
+        for sample in batch.samples
+    ]
+
+    assert combined_order == reference_order
 
 
 def test_sample_weight_does_not_affect_sampling_weight() -> None:
