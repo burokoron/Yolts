@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import warnings
+from typing import Any, cast
+
 import pytest
 
 from tamanobori.data import (
@@ -19,7 +22,7 @@ from tamanobori.versions import FEATURE_VERSION, MOVE_LABEL_SIZE, MOVE_LABEL_VER
 def _make_sample(
     *,
     sample_id: str,
-    source_game_id: str = "game-1",
+    source_game_id: str | None = "game-1",
     source_step_index: int = 0,
     source: str = "selfplay",
     mode_id: str | None = "normal",
@@ -341,7 +344,7 @@ def test_zero_category_weight_excludes_matching_samples(
         ),
     )
     mix_config = DatasetMixConfig(
-        **{weight_field: {weight_key: 0.0}},
+        **cast(Any, {weight_field: {weight_key: 0.0}}),
         epoch_size=12,
     )
     sampler = DatasetSampler(
@@ -783,3 +786,281 @@ def test_sample_weight_does_not_affect_sampling_weight() -> None:
     ]
 
     assert order_a == order_b
+
+
+def _game_capped_samples() -> tuple[TrainingSample, ...]:
+    return tuple(
+        _make_sample(
+            sample_id=f"game-{game}-step-{step}",
+            source_game_id=f"game-{game}",
+            source_step_index=step,
+        )
+        for game in range(1, 5)
+        for step in range(3)
+    )
+
+
+def _count_game_ids_per_batch(
+    batches: list[tuple[TrainingSample, ...]],
+) -> list[dict[str, int]]:
+    counts_per_batch: list[dict[str, int]] = []
+    for batch in batches:
+        counts: dict[str, int] = {}
+        for sample in batch:
+            if sample.source_game_id is None:
+                continue
+            counts[sample.source_game_id] = counts.get(sample.source_game_id, 0) + 1
+        counts_per_batch.append(counts)
+    return counts_per_batch
+
+
+def test_max_samples_per_game_per_batch_limits_same_game_in_batch() -> None:
+    samples = _game_capped_samples()
+    cap = 2
+    config = DatasetSamplerConfig(
+        batch_size=4,
+        seed=42,
+        mix_config=DatasetMixConfig(
+            epoch_size=16,
+            max_samples_per_game_per_batch=cap,
+        ),
+    )
+    batches = _collect_batches(DatasetSampler(samples, config))
+
+    for counts in _count_game_ids_per_batch(batches):
+        assert all(count <= cap for count in counts.values())
+
+
+def test_max_samples_per_game_per_batch_is_stable_for_same_seed_and_epoch() -> None:
+    samples = _game_capped_samples()
+    config = DatasetSamplerConfig(
+        batch_size=4,
+        seed=42,
+        mix_config=DatasetMixConfig(
+            epoch_size=16,
+            max_samples_per_game_per_batch=2,
+        ),
+    )
+
+    order_a = [
+        sample.sample_id
+        for batch in DatasetSampler(samples, config).iter_epoch(epoch=3)
+        for sample in batch.samples
+    ]
+    order_b = [
+        sample.sample_id
+        for batch in DatasetSampler(samples, config).iter_epoch(epoch=3)
+        for sample in batch.samples
+    ]
+
+    assert order_a == order_b
+
+
+def test_max_samples_per_game_per_batch_changes_order_for_different_seed_or_epoch() -> (
+    None
+):
+    samples = _game_capped_samples()
+    base_config = DatasetSamplerConfig(
+        batch_size=4,
+        seed=0,
+        mix_config=DatasetMixConfig(
+            epoch_size=16,
+            max_samples_per_game_per_batch=2,
+        ),
+    )
+
+    order_epoch_0 = [
+        sample.sample_id
+        for batch in DatasetSampler(samples, base_config).iter_epoch(epoch=0)
+        for sample in batch.samples
+    ]
+    order_epoch_1 = [
+        sample.sample_id
+        for batch in DatasetSampler(samples, base_config).iter_epoch(epoch=1)
+        for sample in batch.samples
+    ]
+    order_seed_1 = [
+        sample.sample_id
+        for batch in DatasetSampler(
+            samples,
+            DatasetSamplerConfig(
+                batch_size=4,
+                seed=1,
+                mix_config=DatasetMixConfig(
+                    epoch_size=16,
+                    max_samples_per_game_per_batch=2,
+                ),
+            ),
+        ).iter_epoch(epoch=0)
+        for sample in batch.samples
+    ]
+
+    assert order_epoch_1 != order_epoch_0
+    assert order_seed_1 != order_epoch_0
+
+
+def test_max_samples_per_game_per_batch_preserves_epoch_size_and_batch_count() -> None:
+    samples = _game_capped_samples()
+    sampler = DatasetSampler(
+        samples,
+        DatasetSamplerConfig(
+            batch_size=4,
+            drop_last=False,
+            mix_config=DatasetMixConfig(
+                epoch_size=17,
+                max_samples_per_game_per_batch=2,
+            ),
+        ),
+    )
+
+    batches = _collect_batches(sampler)
+
+    assert [len(batch) for batch in batches] == [4, 4, 4, 4, 1]
+    assert sum(len(batch) for batch in batches) == 17
+
+
+@pytest.mark.parametrize("max_samples_per_game_per_batch", [0, -1])
+def test_rejects_non_positive_max_samples_per_game_per_batch(
+    max_samples_per_game_per_batch: int,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="max_samples_per_game_per_batch must be positive when set",
+    ):
+        DatasetSampler(
+            _game_capped_samples(),
+            DatasetSamplerConfig(
+                batch_size=2,
+                mix_config=DatasetMixConfig(
+                    max_samples_per_game_per_batch=max_samples_per_game_per_batch,
+                ),
+            ),
+        )
+
+
+def test_max_samples_per_game_per_batch_ignores_none_source_game_id() -> None:
+    samples = (
+        _make_sample(sample_id="with-game", source_game_id="game-1"),
+        _make_sample(sample_id="without-game", source_game_id=None),
+    )
+    sampler = DatasetSampler(
+        samples,
+        DatasetSamplerConfig(
+            batch_size=2,
+            seed=0,
+            mix_config=DatasetMixConfig(
+                epoch_size=8,
+                max_samples_per_game_per_batch=1,
+            ),
+        ),
+    )
+
+    batches = _collect_batches(sampler)
+
+    assert len(batches) == 4
+    for counts in _count_game_ids_per_batch(batches):
+        assert all(count <= 1 for count in counts.values())
+
+
+def test_max_samples_per_game_per_batch_respects_cap_with_skewed_weights() -> None:
+    samples = (
+        _make_sample(
+            sample_id="game-1-a",
+            source_game_id="game-1",
+            tags=("boost",),
+        ),
+        _make_sample(
+            sample_id="game-1-b",
+            source_game_id="game-1",
+            tags=("boost",),
+        ),
+        _make_sample(sample_id="game-2-a", source_game_id="game-2"),
+        _make_sample(sample_id="game-3-a", source_game_id="game-3"),
+        _make_sample(sample_id="game-4-a", source_game_id="game-4"),
+    )
+    cap = 2
+    sampler = DatasetSampler(
+        samples,
+        DatasetSamplerConfig(
+            batch_size=4,
+            seed=0,
+            mix_config=DatasetMixConfig(
+                tag_weights={"boost": 1e9},
+                epoch_size=32,
+                max_samples_per_game_per_batch=cap,
+            ),
+        ),
+    )
+
+    batches = _collect_batches(sampler)
+
+    for counts in _count_game_ids_per_batch(batches):
+        assert all(count <= cap for count in counts.values())
+
+
+def test_game_cap_drop_last_does_not_warn_for_discarded_batch() -> None:
+    samples = (
+        _make_sample(sample_id="game-1-a", source_game_id="game-1"),
+        _make_sample(sample_id="game-1-b", source_game_id="game-1"),
+    )
+    sampler = DatasetSampler(
+        samples,
+        DatasetSamplerConfig(
+            batch_size=4,
+            drop_last=True,
+            seed=0,
+            mix_config=DatasetMixConfig(
+                epoch_size=6,
+                max_samples_per_game_per_batch=1,
+            ),
+        ),
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        batches = _collect_batches(sampler)
+
+    runtime_warnings = [
+        warning
+        for warning in caught
+        if issubclass(warning.category, RuntimeWarning)
+        and "relaxing cap" in str(warning.message)
+    ]
+
+    assert len(batches) == 1
+    assert len(batches[0]) == 4
+    assert runtime_warnings
+    assert all("batch 0" in str(warning.message) for warning in runtime_warnings)
+    assert not any("batch 1" in str(warning.message) for warning in runtime_warnings)
+
+
+def test_game_cap_warns_and_completes_when_unsatisfiable() -> None:
+    samples = (
+        _make_sample(sample_id="game-1-a", source_game_id="game-1"),
+        _make_sample(sample_id="game-1-b", source_game_id="game-1"),
+    )
+    sampler = DatasetSampler(
+        samples,
+        DatasetSamplerConfig(
+            batch_size=4,
+            seed=0,
+            mix_config=DatasetMixConfig(
+                epoch_size=8,
+                max_samples_per_game_per_batch=1,
+            ),
+        ),
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        batches = _collect_batches(sampler)
+
+    runtime_warnings = [
+        warning
+        for warning in caught
+        if issubclass(warning.category, RuntimeWarning)
+        and "relaxing cap" in str(warning.message)
+    ]
+    assert len(runtime_warnings) == 2
+    assert all("3 sample(s)" in str(warning.message) for warning in runtime_warnings)
+    assert sum(len(batch) for batch in batches) == 8

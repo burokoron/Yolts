@@ -3,6 +3,7 @@ from __future__ import annotations
 import bisect
 import hashlib
 import math
+import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -20,6 +21,7 @@ class DatasetMixConfig:
     start_position_source_weights: dict[str, float] = field(default_factory=dict)
     tag_weights: dict[str, float] = field(default_factory=dict)
     epoch_size: int | None = None
+    max_samples_per_game_per_batch: int | None = None
 
 
 @dataclass(frozen=True)
@@ -53,9 +55,11 @@ class DatasetSampler:
         self._samples = tuple(samples)
         self._config = config
         self._eligible_indices: tuple[int, ...] = ()
+        self._eligible_weights: tuple[float, ...] = ()
         self._cumulative_weights: tuple[float, ...] = ()
         self._total_eligible_weight = 0.0
         self._epoch_size: int | None = None
+        self._max_samples_per_game_per_batch: int | None = None
         if config.mix_config is not None:
             if not config.shuffle:
                 msg = (
@@ -91,6 +95,17 @@ class DatasetSampler:
             mix_config.tag_weights,
             field_name="tag_weights",
         )
+        max_samples_per_game_per_batch = mix_config.max_samples_per_game_per_batch
+        if (
+            max_samples_per_game_per_batch is not None
+            and max_samples_per_game_per_batch <= 0
+        ):
+            msg = (
+                "max_samples_per_game_per_batch must be positive when set; "
+                f"got {max_samples_per_game_per_batch}"
+            )
+            raise ValueError(msg)
+        self._max_samples_per_game_per_batch = max_samples_per_game_per_batch
 
         epoch_size = mix_config.epoch_size
         if epoch_size is None:
@@ -101,6 +116,7 @@ class DatasetSampler:
         self._epoch_size = epoch_size
 
         eligible_indices: list[int] = []
+        eligible_weights: list[float] = []
         cumulative_weights: list[float] = []
         total_weight = 0.0
         for index, sample in enumerate(self._samples):
@@ -109,6 +125,7 @@ class DatasetSampler:
                 continue
             total_weight += weight
             eligible_indices.append(index)
+            eligible_weights.append(weight)
             cumulative_weights.append(total_weight)
 
         if total_weight <= 0.0:
@@ -116,6 +133,7 @@ class DatasetSampler:
             raise ValueError(msg)
 
         self._eligible_indices = tuple(eligible_indices)
+        self._eligible_weights = tuple(eligible_weights)
         self._cumulative_weights = tuple(cumulative_weights)
         self._total_eligible_weight = total_weight
 
@@ -171,10 +189,124 @@ class DatasetSampler:
 
     def _weighted_epoch_indices(self, epoch: int) -> list[int]:
         epoch_size = self._epoch_sample_count()
-        return [
-            self._weighted_draw(epoch=epoch, draw_index=draw_index)
-            for draw_index in range(epoch_size)
-        ]
+        if self._max_samples_per_game_per_batch is None:
+            return [
+                self._weighted_draw(epoch=epoch, draw_index=draw_index)
+                for draw_index in range(epoch_size)
+            ]
+
+        batch_size = self._config.batch_size
+        max_per_game = self._max_samples_per_game_per_batch
+        if self._config.drop_last:
+            draw_count = (epoch_size // batch_size) * batch_size
+        else:
+            draw_count = epoch_size
+
+        indices: list[int] = []
+        batch_game_counts: dict[str, int] = {}
+        position_in_batch = 0
+        batch_index = 0
+        relaxed_in_batch = 0
+
+        for draw_index in range(draw_count):
+            if position_in_batch == 0:
+                batch_game_counts = {}
+                relaxed_in_batch = 0
+
+            pool_indices, pool_weights, pool_total = self._cap_permitted_pool(
+                batch_game_counts,
+                max_per_game,
+            )
+            if pool_total > 0.0:
+                if self._is_full_eligible_pool(pool_indices, pool_total):
+                    candidate_index = self._weighted_draw(
+                        epoch=epoch,
+                        draw_index=draw_index,
+                    )
+                else:
+                    candidate_index = self._weighted_draw_from_pool(
+                        epoch=epoch,
+                        draw_index=draw_index,
+                        pool_indices=pool_indices,
+                        pool_weights=pool_weights,
+                        total_weight=pool_total,
+                    )
+            else:
+                candidate_index = self._weighted_draw_from_pool(
+                    epoch=epoch,
+                    draw_index=draw_index,
+                    pool_indices=self._eligible_indices,
+                    total_weight=self._total_eligible_weight,
+                    precomputed_cumulative_weights=self._cumulative_weights,
+                    hash_suffix="relax",
+                )
+                relaxed_in_batch += 1
+
+            indices.append(candidate_index)
+            candidate_game_id = self._samples[candidate_index].source_game_id
+            if candidate_game_id is not None:
+                batch_game_counts[candidate_game_id] = (
+                    batch_game_counts.get(candidate_game_id, 0) + 1
+                )
+
+            position_in_batch += 1
+            if position_in_batch >= batch_size:
+                if relaxed_in_batch > 0:
+                    warnings.warn(
+                        (
+                            "Could not satisfy max_samples_per_game_per_batch="
+                            f"{max_per_game} for batch {batch_index} in epoch "
+                            f"{epoch}; relaxing cap for {relaxed_in_batch} "
+                            "sample(s)"
+                        ),
+                        RuntimeWarning,
+                        stacklevel=4,
+                    )
+                position_in_batch = 0
+                batch_index += 1
+                relaxed_in_batch = 0
+
+        if position_in_batch > 0 and relaxed_in_batch > 0:
+            warnings.warn(
+                (
+                    "Could not satisfy max_samples_per_game_per_batch="
+                    f"{max_per_game} for batch {batch_index} in epoch "
+                    f"{epoch}; relaxing cap for {relaxed_in_batch} sample(s)"
+                ),
+                RuntimeWarning,
+                stacklevel=4,
+            )
+
+        return indices
+
+    def _cap_permitted_pool(
+        self,
+        batch_game_counts: Mapping[str, int],
+        max_per_game: int,
+    ) -> tuple[list[int], list[float], float]:
+        indices: list[int] = []
+        weights: list[float] = []
+        total_weight = 0.0
+        for sample_index, weight in zip(
+            self._eligible_indices,
+            self._eligible_weights,
+            strict=True,
+        ):
+            game_id = self._samples[sample_index].source_game_id
+            if game_id is None or batch_game_counts.get(game_id, 0) < max_per_game:
+                indices.append(sample_index)
+                weights.append(weight)
+                total_weight += weight
+        return indices, weights, total_weight
+
+    def _is_full_eligible_pool(
+        self,
+        pool_indices: Sequence[int],
+        pool_total: float,
+    ) -> bool:
+        return pool_total == self._total_eligible_weight and len(pool_indices) == len(
+            self._eligible_indices
+        )
 
     def _weighted_draw(self, *, epoch: int, draw_index: int) -> int:
         payload = f"{self._config.seed}\0{epoch}\0{draw_index}"
@@ -185,6 +317,48 @@ class DatasetSampler:
         if position >= len(self._eligible_indices):
             position = len(self._eligible_indices) - 1
         return self._eligible_indices[position]
+
+    def _weighted_draw_from_pool(
+        self,
+        *,
+        epoch: int,
+        draw_index: int,
+        pool_indices: Sequence[int],
+        total_weight: float,
+        pool_weights: Sequence[float] | None = None,
+        precomputed_cumulative_weights: Sequence[float] | None = None,
+        hash_suffix: str = "",
+    ) -> int:
+        if total_weight <= 0.0:
+            msg = "weighted draw pool must have positive total weight"
+            raise ValueError(msg)
+
+        if precomputed_cumulative_weights is not None:
+            cumulative_weights = precomputed_cumulative_weights
+        else:
+            if pool_weights is None:
+                msg = (
+                    "pool_weights is required when "
+                    "precomputed_cumulative_weights is not provided"
+                )
+                raise ValueError(msg)
+            cumulative_weights = []
+            running_total = 0.0
+            for weight in pool_weights:
+                running_total += weight
+                cumulative_weights.append(running_total)
+
+        if hash_suffix:
+            payload = f"{self._config.seed}\0{epoch}\0{draw_index}\0{hash_suffix}"
+        else:
+            payload = f"{self._config.seed}\0{epoch}\0{draw_index}"
+        digest = hashlib.sha256(payload.encode("utf-8")).digest()
+        unit = int.from_bytes(digest[:8], "big") / float(2**64)
+        target = unit * total_weight
+        position = bisect.bisect_right(cumulative_weights, target)
+        if position >= len(pool_indices):
+            position = len(pool_indices) - 1
+        return pool_indices[position]
 
 
 def _validate_category_weights(
